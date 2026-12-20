@@ -14,6 +14,11 @@
   app switcher). That poisoned the average FPS and, on return, reported the
   whole time away as a frozen frame. The loop now pauses until the app is
   active again.
+- **No bogus "FPS drop 60 → N" after the app comes back.** The native UI
+  FPS counter divided the few frames drawn after a return by the whole time
+  away. It now counts only while the app is active and starts a fresh
+  window on return, on iOS and Android. A real UI-thread hang while the app
+  is active still shows as a low reading. Rebuild the app to pick this up.
 
 ## 0.3.1 — 2026-11-26
 
