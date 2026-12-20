@@ -200,6 +200,53 @@ describe('correlateEvents', () => {
   });
 });
 
+describe('correlateEvents: window and severity', () => {
+  const event = (
+    id: string,
+    timestamp: number,
+    patch: Partial<TimelineEvent> = {},
+  ): TimelineEvent => ({
+    id,
+    type: 'render',
+    label: id,
+    timestamp,
+    sinceStartMs: timestamp,
+    severity: 'warn',
+    durationMs: 90,
+    ...patch,
+  });
+  const target = event('target', 5000, {
+    type: 'fps',
+    severity: 'error',
+    durationMs: undefined,
+  });
+  const causeIds = (events: TimelineEvent[]) =>
+    correlateEvents([...events, target], target, 1000).causes.map((c) => c.id);
+
+  it('includes an event exactly one window before the target', () => {
+    expect(causeIds([event('edge', 4000), event('outside', 3999)])).toEqual([
+      'edge',
+    ]);
+  });
+
+  it('leaves out an info event without a duration', () => {
+    expect(
+      causeIds([
+        event('plain', 4500, {
+          type: 'navigation',
+          severity: 'info',
+          durationMs: undefined,
+        }),
+        event('timed', 4600, {
+          type: 'navigation',
+          severity: 'info',
+          durationMs: 120,
+        }),
+      ]),
+    ).toEqual(['timed']);
+  });
+});
+
 describe('correlation of events in the same millisecond', () => {
   it('lists only events recorded before the target as causes', () => {
     const { timeline, at } = makeTimeline(1000);
