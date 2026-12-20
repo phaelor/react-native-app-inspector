@@ -163,6 +163,7 @@ export class PerformanceMonitor {
     if (this.frameHandle !== null) {
       return;
     }
+    this.paused = false;
     this.window.reset();
     this.windowStart = null;
     this.lastFrameTs = null;

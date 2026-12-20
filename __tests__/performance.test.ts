@@ -256,6 +256,19 @@ describe('PerformanceMonitor pause and resume', () => {
     expect(monitor.isRunning()).toBe(false);
   });
 
+  it('start() after pause() leaves a running monitor that is not paused', () => {
+    const { monitor, onFreeze, frame } = pausable();
+    monitor.start();
+    frame(0);
+    monitor.pause();
+    monitor.start();
+    frame(100);
+    monitor.resume();
+    frame(30_000);
+    frame(30_016);
+    expect(onFreeze).not.toHaveBeenCalled();
+  });
+
   it('handles repeated pause and resume', () => {
     const { monitor, cancelFrame, pending } = pausable();
     monitor.start();
