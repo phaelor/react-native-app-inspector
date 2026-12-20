@@ -110,6 +110,12 @@ export class SessionPersistence {
   private disposed = false;
   private overwritten = false;
   private fatal = false;
+  // Effective reason of the last write; `fatal` once a fatal save happened.
+  private lastReason: PersistReason | null = null;
+  // Bumped by a lifecycle write, stopCheckpoints() and dispose(): a trailing
+  // checkpoint queued before one of them must not land after it.
+  private generation = 0;
+  private lastPullAt = -Infinity;
   private flight: Promise<void> | null = null;
   private trailing: Promise<void> | null = null;
   private lastPut: Promise<void> | null = null;
@@ -247,7 +253,7 @@ export class SessionPersistence {
       }).then(() => this.save(reason));
     }
     if (this.tooSoon(reason)) {
-      return Promise.resolve();
+      return this.retryIfUnstored(reason);
     }
     return reason === 'checkpoint' ? this.checkpoint() : this.write(reason);
   }
@@ -259,25 +265,32 @@ export class SessionPersistence {
     }
     this.checkpointsOn = true;
     this.startedAt = this.now();
+    this.lastPullAt = -Infinity;
     this.scheduleCheckpoint(CHECKPOINT_FIRST_MS);
   }
 
   stopCheckpoints(): void {
     this.checkpointsOn = false;
+    this.generation++;
     if (this.checkpointTimer !== null) {
       this.clearTimer(this.checkpointTimer);
       this.checkpointTimer = null;
     }
   }
 
-  /** A problem was recorded: bring the next checkpoint forward. */
+  /**
+   * A problem was recorded: bring the next checkpoint forward, but at most once
+   * per checkpoint window, so a stream of errors cannot turn the 30 s cadence
+   * into a write every 2 s.
+   */
   noteProblem(): void {
-    if (!this.checkpointsOn) {
+    if (!this.checkpointsOn || this.now() - this.lastPullAt < CHECKPOINT_MS) {
       return;
     }
     const base = Math.max(this.lastWriteAt, this.startedAt);
     const delay = Math.max(0, base + CHECKPOINT_FIRST_MS - this.now());
     if (this.now() + delay < this.checkpointAt) {
+      this.lastPullAt = this.now();
       this.scheduleCheckpoint(delay);
     }
   }
@@ -322,8 +335,33 @@ export class SessionPersistence {
     }
   }
 
+  /**
+   * A lifecycle save skipped because a recent write covers it must not be lost
+   * with that write: if it fails, store once more.
+   */
+  private retryIfUnstored(reason: PersistReason): Promise<void> {
+    const pending = this.lastPut;
+    if (!pending) {
+      return Promise.resolve();
+    }
+    const epoch = this.epoch;
+    return pending.then(() =>
+      !this.disposed && epoch === this.epoch && this.written === null
+        ? this.write(reason)
+        : undefined,
+    );
+  }
+
   private tooSoon(reason: PersistReason): boolean {
     if (reason !== 'background' && reason !== 'stop') {
+      return false;
+    }
+    // A checkpoint or manual save left a reason that a Home press must replace.
+    if (
+      this.lastReason !== 'background' &&
+      this.lastReason !== 'stop' &&
+      this.lastReason !== 'fatal'
+    ) {
       return false;
     }
     if (this.now() - this.lastWriteAt >= LIFECYCLE_MIN_GAP_MS) {
@@ -349,9 +387,10 @@ export class SessionPersistence {
       this.flight = flight;
       return flight;
     }
+    const generation = this.generation;
     this.trailing ??= this.flight.then(() => {
       this.trailing = null;
-      return this.checkpoint();
+      return generation === this.generation ? this.checkpoint() : undefined;
     });
     return this.trailing;
   }
@@ -359,15 +398,17 @@ export class SessionPersistence {
   private write(reason: PersistReason): Promise<void> {
     let value: string;
     let covered: Written;
+    let effective: PersistReason;
     try {
       const input = this.read();
       if (!input || isEmptySession(input)) {
         return Promise.resolve();
       }
       covered = coverage(input);
+      effective = this.fatal ? 'fatal' : reason;
       value = serializeSession(input, {
         savedAt: this.now(),
-        reason: this.fatal ? 'fatal' : reason,
+        reason: effective,
       });
     } catch {
       return Promise.resolve();
@@ -375,7 +416,11 @@ export class SessionPersistence {
     markQuiet(QUIET_MS, this.now());
     this.overwritten = true;
     this.writes++;
+    if (reason !== 'checkpoint') {
+      this.generation++;
+    }
     this.lastWriteAt = this.now();
+    this.lastReason = effective;
     this.written = covered;
     const put = this.put(value).then((ok) => {
       markQuiet(QUIET_MS, this.now());
@@ -427,6 +472,7 @@ export class SessionPersistence {
     this.raw = null;
     this.previous = null;
     this.written = null;
+    this.lastReason = null;
     this.lastWriteAt = -Infinity;
     if (this.parseTimer !== null) {
       this.clearTimer(this.parseTimer);
@@ -442,8 +488,6 @@ export class SessionPersistence {
     }
     // A save made after clear() is newer than what is being deleted.
     if (writes === this.writes) {
-      this.written = null;
-      this.lastWriteAt = -Infinity;
       await this.removeKey();
     }
   }
@@ -459,6 +503,7 @@ export class SessionPersistence {
   /** Stop all timers and ignore anything still pending. */
   dispose(): void {
     this.disposed = true;
+    this.generation++;
     this.stopCheckpoints();
     if (this.parseTimer !== null) {
       this.clearTimer(this.parseTimer);

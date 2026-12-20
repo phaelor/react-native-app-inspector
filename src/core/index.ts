@@ -245,6 +245,7 @@ class AppInspectorController {
       return;
     }
     this.persistence?.dispose();
+    this.previousPublic = null;
     this.persistenceAdapter = adapter;
     this.persistence = adapter
       ? new SessionPersistence(adapter, {
@@ -253,6 +254,12 @@ class AppInspectorController {
           onStatusChange: () => this.emitPreviousStatus(),
         })
       : null;
+    if (this.running) {
+      // start() has already run and will not run again: without this the new
+      // adapter would be written to before its stored session was ever read.
+      void this.persistence?.load();
+      this.persistence?.startCheckpoints();
+    }
     this.emitPreviousStatus();
   }
 
@@ -477,6 +484,7 @@ class AppInspectorController {
   getPreviousSession(): PersistedSession | null {
     const parsed = this.persistence?.getPrevious() ?? null;
     if (!parsed) {
+      this.previousPublic = null;
       return null;
     }
     if (this.previousPublic?.parsed !== parsed) {
@@ -658,6 +666,7 @@ class AppInspectorController {
     this.screenMonitor.clear();
     this.interactionTracker.clear();
     this.store.clear();
+    this.previousPublic = null;
     void this.persistence?.remove();
   }
 }

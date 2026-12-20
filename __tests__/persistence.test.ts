@@ -1,6 +1,11 @@
 import { AppInspector } from '../src/core';
 import { isQuiet, resetQuiet } from '../src/core/quiet';
-import type { PersistenceAdapter, TimelineEvent } from '../src/core/types';
+import type {
+  DeviceInfoSnapshot,
+  PersistenceAdapter,
+  StartupTimings,
+  TimelineEvent,
+} from '../src/core/types';
 import { Timeline } from '../src/modules/timeline';
 import {
   SessionPersistence,
@@ -277,6 +282,139 @@ describe('session persistence through the controller', () => {
       await flush();
       expect(adapter.setItem).toHaveBeenCalledTimes(2);
     });
+
+    it('does not pull the next checkpoint forward for ordinary events', async () => {
+      jest.useFakeTimers();
+      const adapter = memoryAdapter();
+      AppInspector.clear();
+      AppInspector.configure({
+        storage: adapter,
+        modules: { performance: false },
+      });
+      AppInspector.start();
+      AppInspector.trackAction('tap');
+      jest.advanceTimersByTime(2000);
+      await flush();
+      expect(adapter.setItem).toHaveBeenCalledTimes(1);
+
+      jest.advanceTimersByTime(5000);
+      AppInspector.trackAction('tap again');
+      AppInspector.trackNavigation('Cart');
+      jest.advanceTimersByTime(5000);
+      await flush();
+      expect(adapter.setItem).toHaveBeenCalledTimes(1);
+
+      jest.advanceTimersByTime(20_000);
+      await flush();
+      expect(adapter.setItem).toHaveBeenCalledTimes(2);
+    });
+
+    it('reads the stored session and checkpoints for a storage configured after start()', async () => {
+      jest.useFakeTimers();
+      const early = memoryAdapter();
+      const late = memoryAdapter();
+      late.store.set(KEY, savedValue());
+      AppInspector.clear();
+      AppInspector.configure({
+        storage: early,
+        modules: { performance: false },
+      });
+      AppInspector.start();
+      await flush();
+
+      AppInspector.configure({
+        storage: late,
+        modules: { performance: false },
+      });
+      await flush();
+      expect(AppInspector.getPreviousSession()?.session).toBe('previous-run');
+      expect(AppInspector.getPreviousSessionStatus()).toBe('ready');
+
+      AppInspector.trackAction('tap');
+      AppInspector.notifyAppState('background');
+      expect(late.setItem).toHaveBeenCalledTimes(1);
+      jest.advanceTimersByTime(30_000);
+      await flush();
+      expect(early.setItem).not.toHaveBeenCalled();
+    });
+
+    it('checkpoints a storage configured after start() with none', async () => {
+      jest.useFakeTimers();
+      const late = memoryAdapter();
+      AppInspector.clear();
+      AppInspector.configure({ modules: { performance: false } });
+      AppInspector.start();
+      AppInspector.configure({
+        storage: late,
+        modules: { performance: false },
+      });
+      AppInspector.trackAction('tap');
+      jest.advanceTimersByTime(2000);
+      await flush();
+      expect(late.setItem).toHaveBeenCalledTimes(1);
+      expect(lastWritten(late)).toMatchObject({ reason: 'checkpoint' });
+    });
+  });
+
+  describe('the previous session held by the controller', () => {
+    function heldPrevious(): unknown {
+      return (AppInspector as unknown as { previousPublic: unknown })
+        .previousPublic;
+    }
+
+    it('is released by clear()', async () => {
+      const adapter = memoryAdapter();
+      adapter.store.set(KEY, savedValue());
+      AppInspector.configure({ storage: adapter });
+      AppInspector.start();
+      await flush();
+      expect(AppInspector.getPreviousSession()).not.toBeNull();
+      expect(heldPrevious()).not.toBeNull();
+
+      AppInspector.clear();
+      expect(heldPrevious()).toBeNull();
+      expect(AppInspector.getPreviousSession()).toBeNull();
+    });
+
+    it('is released when the adapter is swapped', async () => {
+      const adapter = memoryAdapter();
+      adapter.store.set(KEY, savedValue());
+      AppInspector.configure({ storage: adapter });
+      AppInspector.start();
+      await flush();
+      expect(AppInspector.getPreviousSession()).not.toBeNull();
+
+      AppInspector.configure({ storage: memoryAdapter() });
+      expect(heldPrevious()).toBeNull();
+      AppInspector.configure();
+      expect(heldPrevious()).toBeNull();
+    });
+  });
+
+  describe('previous-session status', () => {
+    it('is emitted on every change and stops after unsubscribe', async () => {
+      const adapter = memoryAdapter();
+      adapter.store.set(KEY, savedValue());
+      const seen: PreviousSessionStatus[] = [];
+      const unsubscribe = AppInspector.subscribePreviousSession(() =>
+        seen.push(AppInspector.getPreviousSessionStatus()),
+      );
+      try {
+        AppInspector.configure({ storage: adapter });
+        AppInspector.start();
+        await flush();
+        AppInspector.getPreviousSession();
+        expect(seen).toEqual(['off', 'loading', 'ready']);
+
+        AppInspector.configure();
+        expect(seen.at(-1)).toBe('off');
+      } finally {
+        unsubscribe();
+      }
+      const count = seen.length;
+      AppInspector.configure({ storage: memoryAdapter() });
+      expect(seen).toHaveLength(count);
+    });
   });
 
   describe('leaving the foreground', () => {
@@ -338,6 +476,55 @@ describe('session persistence through the controller', () => {
       expect(saved.device).toBeUndefined();
     });
 
+    it('saves the device and the startup marks', async () => {
+      AppInspector.setDeviceInfoProvider(() => ({
+        os: 'ios',
+        osVersion: '18',
+        appVersion: '1',
+        buildNumber: '2',
+        deviceModel: 'iPhone',
+        isEmulator: true,
+      }));
+      try {
+        const adapter = await started();
+        AppInspector.mark('boot-marker');
+        AppInspector.notifyAppState('background');
+        const saved = lastWritten(adapter) as {
+          device?: { deviceModel: string };
+          startup?: { marks: Array<{ name: string }> };
+        };
+        expect(saved.device?.deviceModel).toBe('iPhone');
+        expect(saved.startup?.marks.map((m) => m.name)).toContain(
+          'boot-marker',
+        );
+      } finally {
+        AppInspector.setDeviceInfoProvider(null);
+      }
+    });
+
+    it('leaves out the slices of a disabled module, which differs from empty', async () => {
+      const adapter = memoryAdapter();
+      AppInspector.configure({
+        storage: adapter,
+        modules: { network: false, slowScreens: false, performance: false },
+      });
+      AppInspector.start();
+      await flush();
+      AppInspector.trackNavigation('Home');
+      AppInspector.trackNetwork({
+        method: 'GET',
+        url: 'https://api.example.com/x',
+        status: 200,
+        durationMs: 5,
+      });
+      AppInspector.notifyAppState('background');
+      const saved = lastWritten(adapter);
+      expect(saved.events).toBeDefined();
+      expect('network' in saved).toBe(false);
+      expect('screens' in saved).toBe(false);
+      expect('performance' in saved).toBe(false);
+    });
+
     it('marks the inspector quiet around a save', async () => {
       resetQuiet();
       const adapter = await started();
@@ -397,7 +584,11 @@ describe('session persistence through the controller', () => {
         (lastWritten(adapter).events as Array<{ label: string }>).at(-1)?.label,
       ).toBe('kaboom');
 
+      // New content gets past the 2 s rate limit: the write that follows must
+      // still say fatal.
+      AppInspector.trackAction('after fatal');
       AppInspector.notifyAppState('background');
+      expect(adapter.setItem).toHaveBeenCalledTimes(2);
       expect(lastWritten(adapter)).toMatchObject({ reason: 'fatal' });
     });
 
@@ -764,6 +955,8 @@ describe('SessionPersistence', () => {
       events: TimelineEvent[];
       network: NonNullable<SessionInput['network']>;
       performance: NonNullable<SessionInput['performance']>;
+      startup: StartupTimings;
+      device: DeviceInfoSnapshot | null;
     }
 
     function setup(adapter: PersistenceAdapter = memoryAdapter()): {
@@ -771,7 +964,13 @@ describe('SessionPersistence', () => {
       src: Source;
       adapter: PersistenceAdapter;
     } {
-      const src: Source = { events: [event(1)], network: [], performance: [] };
+      const src: Source = {
+        events: [event(1)],
+        network: [],
+        performance: [],
+        startup: { marks: [] },
+        device: null,
+      };
       const p = make(adapter, {
         read: () => ({
           session: 'now',
@@ -779,10 +978,43 @@ describe('SessionPersistence', () => {
           events: src.events,
           network: src.network,
           performance: src.performance,
+          startup: src.startup,
+          device: src.device,
         }),
       });
       return { p, src, adapter };
     }
+
+    const changes: Array<[string, (src: Source) => void]> = [
+      [
+        'network',
+        (src) => {
+          src.network = [
+            ...src.network,
+            { id: 'n1', method: 'GET', url: 'https://a.com/', startedAt: 1 },
+          ];
+        },
+      ],
+      [
+        'startup',
+        (src) => {
+          src.startup = { marks: [{ name: 'boot', at: 1, sinceStartMs: 1 }] };
+        },
+      ],
+      [
+        'device',
+        (src) => {
+          src.device = {
+            os: 'ios',
+            osVersion: '18',
+            appVersion: '1',
+            buildNumber: '2',
+            deviceModel: 'iPhone',
+            isEmulator: true,
+          };
+        },
+      ],
+    ];
 
     async function advance(ms: number): Promise<void> {
       jest.advanceTimersByTime(ms);
@@ -819,6 +1051,33 @@ describe('SessionPersistence', () => {
       expect(mem.setItem).toHaveBeenCalledTimes(2);
       p.stopCheckpoints();
     });
+
+    it.each(changes)(
+      'writes at the next checkpoint when only %s changed',
+      async (_name, change) => {
+        const { p, src, adapter } = setup(memoryAdapter());
+        const mem = adapter as MemoryAdapter;
+        p.startCheckpoints();
+        await advance(2000);
+        expect(mem.setItem).toHaveBeenCalledTimes(1);
+        change(src);
+        await advance(30_000);
+        expect(mem.setItem).toHaveBeenCalledTimes(2);
+        p.stopCheckpoints();
+      },
+    );
+
+    it.each(changes)(
+      'saves again within 2 s of a background save when only %s changed',
+      async (_name, change) => {
+        const { p, src, adapter } = setup(memoryAdapter());
+        const mem = adapter as MemoryAdapter;
+        await p.save('background');
+        change(src);
+        await p.save('background');
+        expect(mem.setItem).toHaveBeenCalledTimes(2);
+      },
+    );
 
     it('writes once per 30 s while the timeline keeps changing', async () => {
       const { p, src, adapter } = setup(memoryAdapter());
@@ -877,6 +1136,21 @@ describe('SessionPersistence', () => {
       p.stopCheckpoints();
     });
 
+    it('pulls the checkpoint forward at most once per 30 s under a stream of errors', async () => {
+      const { p, src, adapter } = setup(memoryAdapter());
+      const mem = adapter as MemoryAdapter;
+      p.startCheckpoints();
+      await advance(2000);
+      for (let i = 0; i < 120; i++) {
+        src.events = [...src.events, event(100 + i)];
+        p.noteProblem();
+        await advance(1000);
+      }
+      expect(mem.setItem.mock.calls.length).toBeLessThanOrEqual(10);
+      expect(mem.setItem.mock.calls.length).toBeGreaterThan(3);
+      p.stopCheckpoints();
+    });
+
     it('does nothing about a problem when checkpoints are off', async () => {
       const { p, adapter } = setup(memoryAdapter());
       p.noteProblem();
@@ -929,6 +1203,170 @@ describe('SessionPersistence', () => {
       await advance(2000);
       await p.save('stop');
       expect(mem.setItem).toHaveBeenCalledTimes(3);
+    });
+
+    it('labels a Home press within 2 s of a checkpoint as background', async () => {
+      const { p, src, adapter } = setup(memoryAdapter());
+      const mem = adapter as MemoryAdapter;
+      p.startCheckpoints();
+      await advance(2000);
+      expect(lastWritten(mem)).toMatchObject({ reason: 'checkpoint' });
+
+      await advance(1200);
+      await p.save('background');
+      expect(mem.setItem).toHaveBeenCalledTimes(2);
+      expect(lastWritten(mem)).toMatchObject({ reason: 'background' });
+
+      await p.save('background');
+      expect(mem.setItem).toHaveBeenCalledTimes(2);
+
+      src.events = [...src.events, event(2)];
+      await p.save('background');
+      expect(mem.setItem).toHaveBeenCalledTimes(3);
+      p.stopCheckpoints();
+    });
+
+    it('keeps the fatal reason on a later write with new content', async () => {
+      const { p, src, adapter } = setup(memoryAdapter());
+      const mem = adapter as MemoryAdapter;
+      await p.save('fatal');
+      src.events = [...src.events, event(2)];
+      await p.save('background');
+      expect(mem.setItem).toHaveBeenCalledTimes(2);
+      expect(lastWritten(mem)).toMatchObject({ reason: 'fatal' });
+    });
+
+    it('stores stop() even though a checkpoint is still in flight and then fails', async () => {
+      const adapter = memoryAdapter();
+      const settle: Array<{ ok: () => void; fail: () => void }> = [];
+      adapter.setItem.mockImplementation(
+        () =>
+          new Promise<void>((resolve, reject) => {
+            settle.push({
+              ok: resolve,
+              fail: () => reject(new Error('quota')),
+            });
+          }),
+      );
+      const { p } = setup(adapter);
+      void p.save('checkpoint');
+      await advance(500);
+      const stopped = p.save('stop');
+      expect(adapter.setItem).toHaveBeenCalledTimes(2);
+      expect(lastWritten(adapter as MemoryAdapter)).toMatchObject({
+        reason: 'stop',
+      });
+      settle[0]?.fail();
+      settle[1]?.ok();
+      await stopped;
+    });
+
+    it('retries a lifecycle save that was skipped for a write that then failed', async () => {
+      const adapter = memoryAdapter();
+      const settle: Array<{ ok: () => void; fail: () => void }> = [];
+      adapter.setItem.mockImplementation(
+        () =>
+          new Promise<void>((resolve, reject) => {
+            settle.push({
+              ok: resolve,
+              fail: () => reject(new Error('quota')),
+            });
+          }),
+      );
+      const { p } = setup(adapter);
+      void p.save('background');
+      await advance(500);
+      const skipped = p.save('background');
+      expect(adapter.setItem).toHaveBeenCalledTimes(1);
+      settle[0]?.fail();
+      await flush();
+      expect(adapter.setItem).toHaveBeenCalledTimes(2);
+      expect(lastWritten(adapter as MemoryAdapter)).toMatchObject({
+        reason: 'background',
+      });
+      settle[1]?.ok();
+      await skipped;
+    });
+
+    it('does not retry a skipped lifecycle save when the write covering it succeeded', async () => {
+      const adapter = memoryAdapter();
+      let ok: () => void = () => undefined;
+      adapter.setItem.mockImplementation(
+        () =>
+          new Promise<void>((resolve) => {
+            ok = resolve;
+          }),
+      );
+      const { p } = setup(adapter);
+      void p.save('background');
+      await advance(500);
+      const skipped = p.save('background');
+      ok();
+      await skipped;
+      expect(adapter.setItem).toHaveBeenCalledTimes(1);
+    });
+
+    describe('a trailing checkpoint behind a slow write', () => {
+      function slow(): {
+        adapter: MemoryAdapter;
+        releases: Array<() => void>;
+      } {
+        const adapter = memoryAdapter();
+        const releases: Array<() => void> = [];
+        adapter.setItem.mockImplementation(
+          (k: string, v: string) =>
+            new Promise<void>((resolve) => {
+              releases.push(() => {
+                adapter.store.set(k, v);
+                resolve();
+              });
+            }),
+        );
+        return { adapter, releases };
+      }
+
+      const reasons = (adapter: MemoryAdapter): string[] =>
+        adapter.setItem.mock.calls.map(
+          (call) => (JSON.parse(call[1]) as { reason: string }).reason,
+        );
+
+      it('does not land after stop()', async () => {
+        const { adapter, releases } = slow();
+        const { p } = setup(adapter);
+        void p.save('checkpoint');
+        void p.save('checkpoint');
+        void p.save('stop');
+        p.stopCheckpoints();
+        releases[0]?.();
+        releases[1]?.();
+        await flush();
+        expect(reasons(adapter)).toEqual(['checkpoint', 'stop']);
+      });
+
+      it('does not land after a background save either', async () => {
+        const { adapter, releases } = slow();
+        const { p } = setup(adapter);
+        void p.save('checkpoint');
+        void p.save('checkpoint');
+        await advance(2000);
+        void p.save('background');
+        releases[0]?.();
+        releases[1]?.();
+        releases[2]?.();
+        await flush();
+        expect(reasons(adapter)).toEqual(['checkpoint', 'background']);
+      });
+
+      it('does not write to the adapter after dispose()', async () => {
+        const { adapter, releases } = slow();
+        const { p } = setup(adapter);
+        void p.save('checkpoint');
+        void p.save('checkpoint');
+        p.dispose();
+        releases[0]?.();
+        await flush();
+        expect(adapter.setItem).toHaveBeenCalledTimes(1);
+      });
     });
 
     it('never skips a manual or fatal save', async () => {
