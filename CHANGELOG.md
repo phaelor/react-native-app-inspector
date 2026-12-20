@@ -2,6 +2,26 @@
 
 ## Unreleased (0.4.0)
 
+### Added
+
+- **The session is saved when the app goes to the background, and every 30
+  seconds.** With `storage` set, the saved session now holds the timeline,
+  performance samples, network metadata (no bodies or headers), screens,
+  device and startup, under a size cap, so a crash or a kill leaves
+  something to inspect. `reason` on `getPreviousSession()` says why it was
+  saved: `background`, `checkpoint`, `fatal`, `stop` or `manual`. Sessions
+  saved by 0.3.x still load. Only a synchronous adapter (MMKV) guarantees
+  the background save; AsyncStorage may not finish it before the app is
+  suspended.
+
+### Changed
+
+- **`getPreviousSession()` is non-null on most launches.** Every
+  backgrounding saves, so a non-null value no longer means a crash: check
+  `reason`.
+- **Clear session also deletes the saved session.** Saved sessions expire
+  after seven days.
+
 ### Fixed
 
 - **JS FPS and jank are measured across sample boundaries.** The frame that

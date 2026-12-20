@@ -77,7 +77,7 @@ All props are optional:
 <InspectorRoot
   enabled={__DEV__}            // false → children render untouched, zero overhead
   navigationRef={navRef}       // React Navigation ref → automatic screen tracking
-  storage={AsyncStorage}       // persist session → survives a crash/relaunch
+  storage={AsyncStorage}       // save the session → readable after a crash/relaunch
   storages={[mmkvAdapter(kv)]} // extra stores for the Storage tab
   badge={true}                 // floating FPS badge (drag to any corner)
   badgeCorner="bottom-left"
@@ -226,7 +226,52 @@ await shareLogs();         // native share sheet (also in the Settings tab)
 ```
 
 `AppInspector.getPreviousSession()` returns the persisted previous session
-(set `storage` to enable) — including one that ended in a crash.
+(set `storage` to enable) — see below.
+</details>
+
+<details>
+<summary><b>Previous session — after a crash or a relaunch</b></summary>
+
+With `storage` set, the session is saved whenever the app leaves the
+foreground, on a fatal JS error, on `stop()`, on `AppInspector.persist()`, and
+about every 30 seconds while something changes (if only FPS samples changed,
+at most every two minutes). `getPreviousSession()` returns the one saved by the
+previous launch:
+
+```ts
+const previous = AppInspector.getPreviousSession();
+previous?.reason;   // 'background' | 'checkpoint' | 'fatal' | 'stop' | 'manual'
+previous?.savedAt;
+previous?.events;   // timeline
+previous?.performance; previous?.network; previous?.screens;
+previous?.device; previous?.startup;
+```
+
+- **It is no longer only a crash report.** Every backgrounding saves, so it is
+  non-null on most launches. Check `reason`: `fatal` is a JS crash,
+  `checkpoint` means the app died between saves (a native crash or a kill by
+  the OS), `background` means it was last seen leaving the foreground. A save
+  from 0.3.x has `events` only and no `reason`.
+- **Network entries keep metadata only** — id, method, URL, status, start and
+  duration. Bodies and headers are never written. Query values of secret keys,
+  userinfo and fragments are removed from URLs.
+- **Free text cannot be reliably redacted.** Tokens and passwords in console
+  messages and error text are scrubbed on a best-effort basis; a secret
+  written in plain prose goes through. Action payloads are not saved.
+- **Size is capped** (about 500 KB of JSON, the newest entries win), so the
+  value stays far below the 6 MB AsyncStorage quota of older Android
+  versions. Keep the inspector on a dedicated storage instance rather than
+  your app's own, so nothing else competes for that quota.
+- **Saves expire after seven days** and are deleted when found.
+- **Logging out:** `AppInspector.clear()` also deletes the saved session. Call
+  it when the user signs out. Setting `enabled={false}` does not remove an
+  earlier save.
+- **Background saves are only guaranteed with a synchronous adapter** (MMKV,
+  a dedicated instance). `AsyncStorage` accepts the write but may not finish
+  it before the OS suspends the app, so treat the last background save as
+  best-effort there; the 30-second checkpoint bounds what can be lost.
+- Reading the previous session never replays it into the live timeline or
+  triggers your callbacks.
 </details>
 
 <details>
