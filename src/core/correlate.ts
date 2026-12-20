@@ -29,11 +29,17 @@ export function correlateEvents(
   windowMs: number,
 ): TimelineCorrelation {
   const from = target.timestamp - windowMs;
+  // An inner commit and the enclosing one can land in the same millisecond;
+  // within a tie, only what was recorded earlier can be a cause.
+  // A target that is not in the list has no position, so nothing is excluded.
+  const found = events.findIndex((event) => event.id === target.id);
+  const position = found === -1 ? events.length : found;
   const causes = events
     .filter(
-      (candidate) =>
+      (candidate, index) =>
         candidate.id !== target.id &&
-        candidate.timestamp <= target.timestamp &&
+        (candidate.timestamp < target.timestamp ||
+          (candidate.timestamp === target.timestamp && index < position)) &&
         candidate.timestamp >= from &&
         (candidate.type === 'render' ||
           candidate.type === 'network' ||

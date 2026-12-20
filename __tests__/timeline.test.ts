@@ -199,3 +199,31 @@ describe('correlateEvents', () => {
     expect(JSON.stringify(events)).toBe(snapshot);
   });
 });
+
+describe('correlation of events in the same millisecond', () => {
+  it('lists only events recorded before the target as causes', () => {
+    const { timeline, at } = makeTimeline(1000);
+    at(1500);
+    // React reports the inner commit first, then the enclosing one.
+    const inner = timeline.trackRender('Inner', 200, 'update')!;
+    const outer = timeline.trackRender('App', 300, 'update')!;
+
+    expect(timeline.correlate(inner)?.causes).toEqual([]);
+    expect(timeline.correlate(outer)?.causes.map((c) => c.label)).toEqual([
+      'Inner',
+    ]);
+  });
+
+  it('still counts an earlier event when the target is not in the list', () => {
+    const { timeline, at } = makeTimeline(1000);
+    at(1500);
+    const first = timeline.trackRender('First', 200, 'update')!;
+    const detached = { ...first, id: 'gone', label: 'Detached' };
+
+    expect(
+      correlateEvents(timeline.getEvents(), detached, 2000).causes.map(
+        (c) => c.label,
+      ),
+    ).toEqual(['First']);
+  });
+});

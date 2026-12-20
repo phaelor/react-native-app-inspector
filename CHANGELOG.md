@@ -53,6 +53,9 @@
   `#access_token=…` leaked. They are now redacted, and a message is cut to
   2,000 characters. Free text can only be scrubbed on a best-effort basis:
   a secret in plain prose is not caught.
+- **The likely cause of a slow render no longer lists the enclosing
+  component's render.** When both finished in the same millisecond, the
+  outer render counted as a cause of the inner one.
 
 ## 0.3.1 — 2026-11-26
 
