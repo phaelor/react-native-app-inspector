@@ -1357,6 +1357,27 @@ describe('SessionPersistence', () => {
         expect(reasons(adapter)).toEqual(['checkpoint', 'background']);
       });
 
+      it('still honours a checkpoint asked for after the background save', async () => {
+        const { adapter, releases } = slow();
+        const { p, src } = setup(adapter);
+        void p.save('checkpoint');
+        void p.save('checkpoint');
+        await advance(2000);
+        void p.save('background');
+        src.events = [...src.events, event(2)];
+        void p.save('checkpoint');
+        releases[0]?.();
+        releases[1]?.();
+        await flush();
+        releases[2]?.();
+        await flush();
+        expect(reasons(adapter)).toEqual([
+          'checkpoint',
+          'background',
+          'checkpoint',
+        ]);
+      });
+
       it('does not write to the adapter after dispose()', async () => {
         const { adapter, releases } = slow();
         const { p } = setup(adapter);

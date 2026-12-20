@@ -118,6 +118,7 @@ export class SessionPersistence {
   private lastPullAt = -Infinity;
   private flight: Promise<void> | null = null;
   private trailing: Promise<void> | null = null;
+  private trailingGeneration = 0;
   private lastPut: Promise<void> | null = null;
   private writes = 0;
   private checkpointTimer: TimerHandle | null = null;
@@ -388,11 +389,20 @@ export class SessionPersistence {
       return flight;
     }
     const generation = this.generation;
-    this.trailing ??= this.flight.then(() => {
-      this.trailing = null;
+    if (this.trailing && this.trailingGeneration === generation) {
+      return this.trailing;
+    }
+    // A trailing write queued before a generation bump will bail, so it must
+    // not stand in for a request made after the bump.
+    const trailing: Promise<void> = this.flight.then(() => {
+      if (this.trailing === trailing) {
+        this.trailing = null;
+      }
       return generation === this.generation ? this.checkpoint() : undefined;
     });
-    return this.trailing;
+    this.trailing = trailing;
+    this.trailingGeneration = generation;
+    return trailing;
   }
 
   private write(reason: PersistReason): Promise<void> {
