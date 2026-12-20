@@ -269,7 +269,18 @@ previous?.device; previous?.startup;
 - **Background saves are only guaranteed with a synchronous adapter** (MMKV,
   a dedicated instance). `AsyncStorage` accepts the write but may not finish
   it before the OS suspends the app, so treat the last background save as
-  best-effort there; the 30-second checkpoint bounds what can be lost.
+  best-effort there; the 30-second checkpoint bounds what can be lost. MMKV
+  needs a small wrapper, and `kv.set` must run before anything is awaited:
+
+  ```ts
+  const kv = new MMKV({ id: 'app-inspector' });
+  const storage = {
+    getItem: async (key: string) => kv.getString(key) ?? null,
+    setItem: async (key: string, value: string) => { kv.set(key, value); },
+    removeItem: async (key: string) => { kv.delete(key); },
+  };
+  ```
+
 - Reading the previous session never replays it into the live timeline or
   triggers your callbacks.
 </details>

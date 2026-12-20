@@ -21,6 +21,13 @@
   `reason`.
 - **Clear session also deletes the saved session.** Saved sessions expire
   after seven days.
+- **Saved events keep only scalar `data`.** Objects and arrays in an event's
+  `data` are not written, and an `action` event keeps no `data` at all, so a
+  payload never reaches the disk. A 0.3.x save is cleaned the same way when
+  it is loaded.
+- **`PerformanceSample` has an optional `screen`.** The screen that was
+  active when the sample was taken, filled in on new samples and saved with
+  them. The saved `reason` is typed as `PersistedSession['reason']`.
 
 ### Fixed
 
