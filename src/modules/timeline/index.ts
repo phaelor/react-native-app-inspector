@@ -1,3 +1,4 @@
+import { correlateEvents } from '../../core/correlate';
 import type {
   TimelineCorrelation,
   TimelineEvent,
@@ -256,26 +257,11 @@ export class Timeline {
     if (!event) {
       return null;
     }
-    const from = event.timestamp - this.options.correlationWindowMs;
-    const causes = this.events
-      .filter(
-        (candidate) =>
-          candidate.id !== event.id &&
-          candidate.timestamp <= event.timestamp &&
-          candidate.timestamp >= from &&
-          (candidate.type === 'render' ||
-            candidate.type === 'network' ||
-            candidate.type === 'navigation' ||
-            candidate.type === 'memory') &&
-          (candidate.severity !== 'info' || candidate.durationMs !== undefined),
-      )
-      .sort((a, b) => a.timestamp - b.timestamp);
-
-    return {
+    return correlateEvents(
+      this.events,
       event,
-      causes: causes.map((cause) => ({ ...cause })),
-      summary: causes.length ? this.describeCauses(causes) : null,
-    };
+      this.options.correlationWindowMs,
+    );
   }
 
   /** Export the session as a portable object. */
@@ -302,23 +288,5 @@ export class Timeline {
       }
     }
     return undefined;
-  }
-
-  private describeCauses(causes: TimelineEvent[]): string {
-    const parts = causes.map((cause) => {
-      switch (cause.type) {
-        case 'render':
-          return `${cause.label} render (${cause.durationMs}ms)`;
-        case 'network':
-          return `${cause.label} (${cause.durationMs}ms)`;
-        case 'navigation':
-          return `navigation → ${cause.label}`;
-        case 'memory':
-          return cause.label;
-        default:
-          return cause.label;
-      }
-    });
-    return `Possible cause: ${parts.join(' + ')}`;
   }
 }

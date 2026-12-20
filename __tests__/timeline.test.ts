@@ -1,3 +1,5 @@
+import { correlateEvents } from '../src/core/correlate';
+import type { TimelineEvent } from '../src/core/types';
 import { Timeline } from '../src/modules/timeline';
 
 function makeTimeline(start = 0) {
@@ -142,5 +144,58 @@ describe('Timeline.trackFreeze', () => {
       data: { frozen: true, stallMs: 912 },
     });
     expect(timeline.correlate()?.event.id).toBe(event.id);
+  });
+});
+
+describe('correlateEvents', () => {
+  it('gives the same answer as Timeline.correlate for the same list', () => {
+    const { timeline, at } = makeTimeline(1000);
+    at(1000);
+    timeline.trackNavigation('Checkout', 420);
+    at(1200);
+    timeline.trackNetwork({ method: 'POST', url: '/orders', durationMs: 1450 });
+    at(1800);
+    timeline.trackRender('CheckoutScreen', 620, 'update');
+    at(2000);
+    const drop = timeline.trackFpsDrop(60, 28);
+
+    expect(correlateEvents(timeline.getEvents(), drop, 2000)).toEqual(
+      timeline.correlate(drop),
+    );
+  });
+
+  it('works on a plain event list and leaves it untouched', () => {
+    const base: Omit<TimelineEvent, 'id' | 'timestamp'> = {
+      type: 'render',
+      label: 'List',
+      sinceStartMs: 0,
+      severity: 'warn',
+      durationMs: 90,
+    };
+    const events: TimelineEvent[] = [
+      { ...base, id: 'late', timestamp: 4000 },
+      { ...base, id: 'early', timestamp: 3500 },
+      { ...base, id: 'old', timestamp: 100 },
+      {
+        ...base,
+        id: 'target',
+        type: 'fps',
+        label: 'FPS drop 60 → 20',
+        timestamp: 4000,
+        durationMs: undefined,
+        severity: 'error',
+      },
+    ];
+    const snapshot = JSON.stringify(events);
+    const target = events[3] as TimelineEvent;
+
+    const correlation = correlateEvents(events, target, 1000);
+
+    expect(correlation.event).toBe(target);
+    expect(correlation.causes.map((c) => c.id)).toEqual(['early', 'late']);
+    expect(correlation.summary).toBe(
+      'Possible cause: List render (90ms) + List render (90ms)',
+    );
+    expect(JSON.stringify(events)).toBe(snapshot);
   });
 });
