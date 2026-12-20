@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import type { ReactElement } from 'react';
 import { Text, TouchableOpacity, View } from 'react-native';
 import type { InspectorState } from '../../core';
@@ -6,6 +7,7 @@ import { Row } from './Row';
 import { usePanelStyles } from './styles';
 import { useSelection, type SelectionProps } from './useSelection';
 import { scoreColor } from '../theme';
+import type { ReplayView } from '../replay/view';
 
 function ScreenListRow({
   profile,
@@ -130,17 +132,28 @@ function ScreenDetail({
  * Per-screen performance profiles: each screen scored 0–100 with its concrete
  * problems. Tap a screen to see why it's slow.
  */
-export function ScreensTab({
+function ScreensTabBase({
   state,
+  view,
   selectedId,
   onSelect,
-}: { state: InspectorState } & SelectionProps): ReactElement {
+}: {
+  state: InspectorState;
+  view?: ReplayView;
+} & SelectionProps): ReactElement {
   const { styles } = usePanelStyles();
   const { screens } = state;
   const [selected, setSelected] = useSelection({ selectedId, onSelect }, (id) =>
     screens.some((s) => s.screen === id),
   );
 
+  if (screens.length === 0 && view?.previous) {
+    return (
+      <Text style={styles.empty}>
+        No screen profiles in this saved session.
+      </Text>
+    );
+  }
   if (screens.length === 0) {
     return (
       <Text style={styles.empty}>
@@ -170,3 +183,5 @@ export function ScreensTab({
     </View>
   );
 }
+
+export const ScreensTab = memo(ScreensTabBase);

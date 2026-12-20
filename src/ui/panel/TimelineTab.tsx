@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import type { ReactElement } from 'react';
 import {
   FlatList,
@@ -7,14 +7,19 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { AppInspector } from '../../core';
 import type { InspectorState } from '../../core';
+import {
+  DEFAULT_CORRELATION_WINDOW_MS,
+  correlateEvents,
+  latestProblem,
+} from '../../core/correlate';
 import type { TimelineEvent, TimelineSeverity } from '../../core/types';
 import { Row } from './Row';
 import { CopyButton } from './CopyButton';
 import { usePanelStyles } from './styles';
 import { useSelection, type SelectionProps } from './useSelection';
 import type { Theme } from '../theme';
+import type { ReplayView } from '../replay/view';
 
 const TYPE_TAG: Record<TimelineEvent['type'], string> = {
   lifecycle: 'LIFE',
@@ -75,13 +80,19 @@ function CauseBanner({ summary }: { summary: string }): ReactElement {
 
 function TimelineDetail({
   event,
+  events,
   onBack,
 }: {
   event: TimelineEvent;
+  events: readonly TimelineEvent[];
   onBack: () => void;
 }): ReactElement {
   const { styles } = usePanelStyles();
-  const correlation = AppInspector.correlate(event);
+  const correlation = correlateEvents(
+    events,
+    event,
+    DEFAULT_CORRELATION_WINDOW_MS,
+  );
   const dataEntries = event.data ? Object.entries(event.data) : [];
 
   return (
@@ -156,13 +167,15 @@ function TimelineEventRow({
  * Unified timeline: virtualized event list with severity filter, correlation
  * banner and tap-to-detail. Owns its scrolling (list and detail alike).
  */
-export function TimelineTab({
+function TimelineTabBase({
   state,
   search = '',
+  view,
   ...selection
 }: {
   state: InspectorState;
   search?: string;
+  view?: ReplayView;
 } & SelectionProps): ReactElement {
   const { styles } = usePanelStyles();
   const [filter, setFilter] = useState<'all' | TimelineSeverity>('all');
@@ -180,13 +193,20 @@ export function TimelineTab({
         style={[styles.body, styles.bodyFill]}
         contentContainerStyle={styles.bodyInner}
       >
-        <TimelineDetail event={selected} onBack={() => setSelectedId(null)} />
+        <TimelineDetail
+          event={selected}
+          events={events}
+          onBack={() => setSelectedId(null)}
+        />
       </ScrollView>
     );
   }
 
   const query = search.trim().toLowerCase();
-  const correlation = events.length > 0 ? AppInspector.correlate() : null;
+  const problem = latestProblem(events);
+  const correlation = problem
+    ? correlateEvents(events, problem, DEFAULT_CORRELATION_WINDOW_MS)
+    : null;
   const rows = events
     .filter((event) => filter === 'all' || event.severity === filter)
     .filter(
@@ -238,11 +258,17 @@ export function TimelineTab({
       }
       ListEmptyComponent={
         <Text style={styles.empty}>
-          {events.length === 0
-            ? 'No events yet. Track actions / navigation, or trigger a slow render or FPS drop.'
-            : 'No events match this filter.'}
+          {events.length > 0
+            ? 'No events match this filter.'
+            : !view
+              ? 'No events yet. Track actions / navigation, or trigger a slow render or FPS drop.'
+              : view.previous && view.total.timeline === 0
+                ? 'No events in this saved session.'
+                : 'No events before this moment.'}
         </Text>
       }
     />
   );
 }
+
+export const TimelineTab = memo(TimelineTabBase);

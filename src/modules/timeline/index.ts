@@ -1,4 +1,8 @@
-import { correlateEvents } from '../../core/correlate';
+import {
+  DEFAULT_CORRELATION_WINDOW_MS,
+  correlateEvents,
+  latestProblem,
+} from '../../core/correlate';
 import type {
   TimelineCorrelation,
   TimelineEvent,
@@ -74,7 +78,8 @@ export class Timeline {
       fpsWarn: options.fpsWarn ?? 45,
       fpsError: options.fpsError ?? 30,
       memoryJumpMb: options.memoryJumpMb ?? 50,
-      correlationWindowMs: options.correlationWindowMs ?? 2000,
+      correlationWindowMs:
+        options.correlationWindowMs ?? DEFAULT_CORRELATION_WINDOW_MS,
       idFactory: options.idFactory ?? randomId,
     };
     this.sessionId = this.options.idFactory();
@@ -253,7 +258,7 @@ export class Timeline {
    * to the most recent one) and treat them as likely causes.
    */
   correlate(target?: TimelineEvent): TimelineCorrelation | null {
-    const event = target ?? this.lastProblem();
+    const event = target ?? latestProblem(this.events);
     if (!event) {
       return null;
     }
@@ -278,15 +283,5 @@ export class Timeline {
     this.events.length = 0;
     this.startedAt = this.options.now();
     this.options.onChange([]);
-  }
-
-  private lastProblem(): TimelineEvent | undefined {
-    for (let i = this.events.length - 1; i >= 0; i--) {
-      const event = this.events[i];
-      if (event && (event.type === 'fps' || event.severity !== 'info')) {
-        return event;
-      }
-    }
-    return undefined;
   }
 }

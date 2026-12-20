@@ -1,4 +1,4 @@
-import { correlateEvents } from '../src/core/correlate';
+import { correlateEvents, latestProblem } from '../src/core/correlate';
 import type { TimelineEvent } from '../src/core/types';
 import { Timeline } from '../src/modules/timeline';
 
@@ -272,5 +272,37 @@ describe('correlation of events in the same millisecond', () => {
         (c) => c.label,
       ),
     ).toEqual(['First']);
+  });
+});
+
+describe('latestProblem', () => {
+  const event = (
+    id: string,
+    patch: Partial<TimelineEvent> = {},
+  ): TimelineEvent => ({
+    id,
+    type: 'lifecycle',
+    label: id,
+    timestamp: 0,
+    sinceStartMs: 0,
+    severity: 'info',
+    ...patch,
+  });
+
+  it('is the last FPS event or non-info event, whichever came later', () => {
+    const events = [
+      event('drop', { type: 'fps' }),
+      event('slow', { type: 'render', severity: 'warn' }),
+      event('quiet'),
+    ];
+    expect(latestProblem(events)?.id).toBe('slow');
+    expect(latestProblem([...events, event('fps2', { type: 'fps' })])?.id).toBe(
+      'fps2',
+    );
+  });
+
+  it('is undefined when nothing went wrong', () => {
+    expect(latestProblem([event('a'), event('b')])).toBeUndefined();
+    expect(latestProblem([])).toBeUndefined();
   });
 });

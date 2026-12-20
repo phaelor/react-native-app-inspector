@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import type { ReactElement } from 'react';
 import { FlatList, Text, View } from 'react-native';
 import type { InspectorState } from '../../core';
@@ -5,6 +6,7 @@ import type { TimelineEvent } from '../../core/types';
 import { Row } from './Row';
 import { usePanelStyles } from './styles';
 import type { Theme } from '../theme';
+import type { ReplayView } from '../replay/view';
 
 function latencyColor(
   theme: Theme,
@@ -51,12 +53,14 @@ function InteractionRow({ event }: { event: TimelineEvent }): ReactElement {
  * Tap-to-response latency: RAIL-scored summary plus the recent measured
  * interactions (auto-captured taps / `beginInteraction`). Owns its scrolling.
  */
-export function InteractionsTab({
+function InteractionsTabBase({
   state,
   search = '',
+  view,
 }: {
   state: InspectorState;
   search?: string;
+  view?: ReplayView;
 }): ReactElement {
   const { styles } = usePanelStyles();
   const query = search.trim().toLowerCase();
@@ -93,11 +97,15 @@ export function InteractionsTab({
       }
       ListEmptyComponent={
         <Text style={styles.empty}>
-          {all.length === 0
-            ? 'No taps measured yet. Tap any button in the app, or call AppInspector.beginInteraction(label).'
-            : 'No taps match this search.'}
+          {all.length > 0
+            ? 'No taps match this search.'
+            : view
+              ? 'No taps before this moment.'
+              : 'No taps measured yet. Tap any button in the app, or call AppInspector.beginInteraction(label).'}
         </Text>
       }
     />
   );
 }
+
+export const InteractionsTab = memo(InteractionsTabBase);

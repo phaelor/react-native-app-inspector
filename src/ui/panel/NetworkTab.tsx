@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import type { ReactElement } from 'react';
 import {
   FlatList,
@@ -14,6 +14,7 @@ import { CopyButton } from './CopyButton';
 import { usePanelStyles } from './styles';
 import { useSelection, type SelectionProps } from './useSelection';
 import type { Theme } from '../theme';
+import type { ReplayAt, ReplayView } from '../replay/view';
 
 /** Entries are recorded on completion, so a missing status means no response. */
 export function isFailedRequest(entry: NetworkLogEntry): boolean {
@@ -74,9 +75,15 @@ function asCurl(entry: NetworkLogEntry): string {
 function NetworkDetail({
   entry,
   onBack,
+  pendingMs,
+  saved = false,
 }: {
   entry: NetworkLogEntry;
   onBack: () => void;
+  /** Elapsed at the shown moment, when the request has not finished by it. */
+  pendingMs?: number;
+  /** Shown from a saved session, which keeps no headers or bodies. */
+  saved?: boolean;
 }): ReactElement {
   const { styles, theme } = usePanelStyles();
   const req = body(entry.requestBody);
@@ -97,22 +104,36 @@ function NetworkDetail({
       <Row
         label="status"
         value={
-          entry.status !== undefined ? String(entry.status) : 'no response'
+          pendingMs !== undefined
+            ? 'pending'
+            : entry.status !== undefined
+              ? String(entry.status)
+              : 'no response'
         }
       />
-      {entry.durationMs !== undefined ? (
+      {pendingMs !== undefined ? (
+        <Row label="duration" value={`${pendingMs} ms so far`} />
+      ) : entry.durationMs !== undefined ? (
         <Row label="duration" value={`${Math.round(entry.durationMs)} ms`} />
       ) : null}
 
-      <Text style={styles.sectionTitle}>cURL</Text>
-      <View style={styles.codeBlock}>
-        <Text style={styles.codeText} selectable>
-          {asCurl(entry)}
+      {saved ? (
+        <Text style={styles.empty}>
+          Headers and bodies are not saved with a session.
         </Text>
-      </View>
-      <CopyButton label="Copy cURL" getText={() => asCurl(entry)} />
+      ) : (
+        <>
+          <Text style={styles.sectionTitle}>cURL</Text>
+          <View style={styles.codeBlock}>
+            <Text style={styles.codeText} selectable>
+              {asCurl(entry)}
+            </Text>
+          </View>
+          <CopyButton label="Copy cURL" getText={() => asCurl(entry)} />
+        </>
+      )}
 
-      {reqHeaders ? (
+      {!saved && reqHeaders ? (
         <>
           <Text style={styles.sectionTitle}>Request headers</Text>
           <View style={styles.codeBlock}>
@@ -123,7 +144,7 @@ function NetworkDetail({
         </>
       ) : null}
 
-      {req ? (
+      {!saved && req ? (
         <>
           <Text style={styles.sectionTitle}>Request body</Text>
           <View style={styles.codeBlock}>
@@ -134,7 +155,7 @@ function NetworkDetail({
         </>
       ) : null}
 
-      {resHeaders ? (
+      {!saved && pendingMs === undefined && resHeaders ? (
         <>
           <Text style={styles.sectionTitle}>Response headers</Text>
           <View style={styles.codeBlock}>
@@ -145,7 +166,9 @@ function NetworkDetail({
         </>
       ) : null}
 
-      {res ? (
+      {saved ? null : pendingMs !== undefined ? (
+        <Text style={styles.empty}>No response yet at this moment.</Text>
+      ) : res ? (
         <>
           <Text style={styles.sectionTitle}>Response body</Text>
           <View style={styles.codeBlock}>
@@ -166,9 +189,11 @@ function NetworkDetail({
 function NetworkRow({
   entry,
   onPress,
+  pendingMs,
 }: {
   entry: NetworkLogEntry;
   onPress: () => void;
+  pendingMs?: number;
 }): ReactElement {
   const { styles, theme } = usePanelStyles();
   const { host, path } = splitUrl(entry.url);
@@ -191,16 +216,39 @@ function NetworkRow({
           </Text>
         ) : null}
       </View>
-      {entry.durationMs !== undefined ? (
+      {pendingMs !== undefined ? (
+        <Text style={styles.netMeta}>{pendingMs}ms so far</Text>
+      ) : entry.durationMs !== undefined ? (
         <Text style={styles.netMeta}>{Math.round(entry.durationMs)}ms</Text>
       ) : null}
       <Text
-        style={[styles.netStatus, { color: statusColor(entry.status, theme) }]}
+        style={[
+          styles.netStatus,
+          {
+            color:
+              pendingMs !== undefined
+                ? theme.muted
+                : statusColor(entry.status, theme),
+          },
+        ]}
       >
-        {entry.status ?? 'ERR'}
+        {pendingMs !== undefined ? 'pending' : (entry.status ?? 'ERR')}
       </Text>
     </TouchableOpacity>
   );
+}
+
+const NO_PENDING: readonly NetworkLogEntry[] = [];
+
+/** Time since the request started, when it was still running at the moment. */
+function elapsed(
+  entry: NetworkLogEntry,
+  at: ReplayAt | undefined,
+  pending: readonly NetworkLogEntry[],
+): number | undefined {
+  return at && pending.includes(entry)
+    ? Math.max(0, Math.round(at.t - entry.startedAt))
+    : undefined;
 }
 
 /**
@@ -212,22 +260,31 @@ const FILTERS = [
   { key: 'failed', label: 'Failed' },
 ] as const;
 
-export function NetworkTab({
+function NetworkTabBase({
   state,
   search = '',
+  view,
+  at,
   ...selection
 }: {
   state: InspectorState;
   search?: string;
+  view?: ReplayView;
+  at?: ReplayAt;
 } & SelectionProps): ReactElement {
   const { styles } = usePanelStyles();
   const [filter, setFilter] = useState<(typeof FILTERS)[number]['key']>('all');
-  const [selectedId, setSelectedId] = useSelection(selection, (id) =>
-    state.network.some((e) => e.id === id),
+  const pending = at?.pending ?? NO_PENDING;
+  const [selectedId, setSelectedId] = useSelection(
+    selection,
+    (id) =>
+      state.network.some((e) => e.id === id) ||
+      pending.some((e) => e.id === id),
   );
 
   const selected = selectedId
-    ? state.network.find((e) => e.id === selectedId)
+    ? (state.network.find((e) => e.id === selectedId) ??
+      pending.find((e) => e.id === selectedId))
     : undefined;
   if (selected) {
     return (
@@ -235,21 +292,29 @@ export function NetworkTab({
         style={[styles.body, styles.bodyFill]}
         contentContainerStyle={styles.bodyInner}
       >
-        <NetworkDetail entry={selected} onBack={() => setSelectedId(null)} />
+        <NetworkDetail
+          entry={selected}
+          onBack={() => setSelectedId(null)}
+          pendingMs={elapsed(selected, at, pending)}
+          saved={view?.previous}
+        />
       </ScrollView>
     );
   }
 
   const query = search.trim().toLowerCase();
-  const rows = state.network
+  const matches = (e: NetworkLogEntry): boolean =>
+    query === '' ||
+    e.url.toLowerCase().includes(query) ||
+    e.method.toLowerCase().includes(query);
+  const finished = state.network
     .filter((e) => filter === 'all' || isFailedRequest(e))
-    .filter(
-      (e) =>
-        query === '' ||
-        e.url.toLowerCase().includes(query) ||
-        e.method.toLowerCase().includes(query),
-    )
+    .filter(matches)
     .reverse();
+  // Not finished at the shown moment, so neither failed nor counted as such.
+  const waiting =
+    filter === 'all' ? pending.filter(matches).slice().reverse() : NO_PENDING;
+  const rows = [...waiting, ...finished];
 
   return (
     <FlatList
@@ -258,12 +323,16 @@ export function NetworkTab({
       data={rows}
       keyExtractor={(entry) => entry.id}
       renderItem={({ item }) => (
-        <NetworkRow entry={item} onPress={() => setSelectedId(item.id)} />
+        <NetworkRow
+          entry={item}
+          onPress={() => setSelectedId(item.id)}
+          pendingMs={elapsed(item, at, pending)}
+        />
       )}
       initialNumToRender={20}
       keyboardShouldPersistTaps="handled"
       ListHeaderComponent={
-        state.network.length === 0 ? undefined : (
+        state.network.length === 0 && pending.length === 0 ? undefined : (
           <View style={styles.filterRow}>
             {FILTERS.map((option) => (
               <TouchableOpacity
@@ -291,8 +360,12 @@ export function NetworkTab({
       }
       ListEmptyComponent={
         <Text style={styles.empty}>
-          {state.network.length === 0
-            ? 'No requests captured yet. `fetch` and XMLHttpRequest are logged automatically.'
+          {state.network.length === 0 && pending.length === 0
+            ? !view
+              ? 'No requests captured yet. `fetch` and XMLHttpRequest are logged automatically.'
+              : view.previous && view.total.network === 0
+                ? 'No network requests in this saved session. Finished requests are on the Timeline tab.'
+                : 'No requests before this moment.'
             : filter === 'failed' && query === ''
               ? 'No failed requests.'
               : 'No requests match this search.'}
@@ -301,3 +374,5 @@ export function NetworkTab({
     />
   );
 }
+
+export const NetworkTab = memo(NetworkTabBase);

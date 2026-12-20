@@ -1,5 +1,8 @@
 import type { TimelineCorrelation, TimelineEvent } from './types';
 
+/** How far before a problem the correlation looks for causes. */
+export const DEFAULT_CORRELATION_WINDOW_MS = 2000;
+
 function describeCauses(causes: TimelineEvent[]): string {
   const parts = causes.map((cause) => {
     switch (cause.type) {
@@ -54,4 +57,17 @@ export function correlateEvents(
     causes: causes.map((cause) => ({ ...cause })),
     summary: causes.length ? describeCauses(causes) : null,
   };
+}
+
+/** The most recent FPS event or non-info event, which correlation explains. */
+export function latestProblem(
+  events: readonly TimelineEvent[],
+): TimelineEvent | undefined {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i];
+    if (event && (event.type === 'fps' || event.severity !== 'info')) {
+      return event;
+    }
+  }
+  return undefined;
 }

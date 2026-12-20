@@ -1,13 +1,28 @@
+import { memo } from 'react';
 import type { ReactElement } from 'react';
 import { Text, View } from 'react-native';
 import type { InspectorState } from '../../core';
 import { Row } from './Row';
 import { usePanelStyles } from './styles';
+import type { ReplayView } from '../replay/view';
 
 /** Time-to-interactive and ordered startup / navigation marks. */
-export function StartupTab({ state }: { state: InspectorState }): ReactElement {
+function StartupTabBase({
+  state,
+  view,
+}: {
+  state: InspectorState;
+  view?: ReplayView;
+}): ReactElement {
   const { styles } = usePanelStyles();
   const { startup } = state;
+  if (view?.previous && !view.present.startup) {
+    return (
+      <Text style={styles.empty}>
+        No startup timings in this saved session.
+      </Text>
+    );
+  }
   return (
     <View>
       <Row
@@ -34,3 +49,5 @@ export function StartupTab({ state }: { state: InspectorState }): ReactElement {
     </View>
   );
 }
+
+export const StartupTab = memo(StartupTabBase);

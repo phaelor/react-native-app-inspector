@@ -7,11 +7,13 @@ const mockRenders = { timeline: 0 };
 jest.mock('../src/ui/panel/TimelineTab', () => {
   const { Text } =
     jest.requireActual<typeof import('react-native')>('react-native');
+  const { memo } = jest.requireActual<typeof import('react')>('react');
+  // Memoized like the real tab: only changed props re-render it.
   return {
-    TimelineTab: () => {
+    TimelineTab: memo(() => {
       mockRenders.timeline += 1;
       return <Text>timeline stub</Text>;
-    },
+    }),
   };
 });
 
@@ -48,12 +50,38 @@ describe('<InspectorModal /> while the cursor moves', () => {
 
     fireEvent(track, 'responderGrant', touch(300));
     const afterGrant = mockRenders.timeline;
-    for (const x of [280, 260, 240, 220, 200, 180]) {
+    for (const x of [280, 260, 240, 220, 200, 395]) {
       fireEvent(track, 'responderMove', touch(x));
     }
     expect(mockRenders.timeline).toBe(afterGrant);
 
-    fireEvent(track, 'responderRelease', touch(180));
+    fireEvent(track, 'responderRelease', touch(395));
     expect(mockRenders.timeline).toBe(afterGrant + 1);
+  });
+
+  it('leaves the Timeline alone when only live data changes during a pause', () => {
+    act(() => {
+      AppInspector.getTimeline().add({
+        type: 'lifecycle',
+        label: 'Early',
+        timestamp: Date.now() - 9000,
+      });
+    });
+    render(<InspectorModal visible />);
+    fireEvent.press(screen.getByTestId('inspector-pause-toggle'));
+    const settled = mockRenders.timeline;
+
+    // The modal re-renders on every live change, whatever the cursor shows.
+    act(() => {
+      AppInspector.getStore().pushNetwork({
+        id: 'n1',
+        method: 'GET',
+        url: 'https://api.example.com/live',
+        status: 200,
+        startedAt: Date.now(),
+        durationMs: 10,
+      });
+    });
+    expect(mockRenders.timeline).toBe(settled);
   });
 });

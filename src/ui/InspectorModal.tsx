@@ -14,9 +14,11 @@ import {
 import { AppInspector } from '../core';
 import { sessionSource } from '../core/stateAt';
 import { shareLogs, shareSession } from '../export/share';
+import type { NetworkLogEntry } from '../core/types';
 import type { PreviousSessionStatus } from '../modules/persistence';
 import { formatTime } from './replay/format';
 import { useReplay, type ReplayMode } from './replay/useReplay';
+import type { ReplayAt, ReplayView } from './replay/view';
 import { usePreviousSession } from './usePreviousSession';
 import { useInspectorState } from './useInspectorState';
 import { useModalInsets } from './useModalInsets';
@@ -66,14 +68,41 @@ const TAB_REPLAY: Record<Tab, 'asOf' | 'session' | 'live'> = {
   settings: 'live',
 };
 
-function replayNote(tab: Tab, mode: ReplayMode): string | null {
+interface SavedSession {
+  crashed: boolean;
+  at: number;
+  present: ReplayView['present'];
+}
+
+function replayNote(
+  tab: Tab,
+  mode: ReplayMode,
+  saved: SavedSession | null,
+): string | null {
   if (mode === 'live' || tab === 'settings') {
     return null;
+  }
+  if (tab === 'timeline') {
+    return mode === 'previous' && saved && !saved.crashed
+      ? `This session ends at its last save, ${formatTime(saved.at)}. A native crash or a kill after that is not recorded.`
+      : null;
+  }
+  if (tab === 'network') {
+    return mode === 'previous'
+      ? 'Requests still pending when the session ended were not recorded.'
+      : 'Requests still pending at pause are not shown.';
   }
   if (TAB_REPLAY[tab] === 'live') {
     return 'Live data: read from the device now, not from the selected moment.';
   }
   if (TAB_REPLAY[tab] === 'session') {
+    if (
+      mode === 'previous' &&
+      saved &&
+      !saved.present[tab === 'startup' ? 'startup' : 'screens']
+    ) {
+      return null;
+    }
     if (tab === 'startup') {
       return mode === 'previous' ? 'Startup of the previous session.' : null;
     }
@@ -125,6 +154,8 @@ function useReduceMotion(): boolean {
   }, []);
   return reduce;
 }
+
+const NO_PENDING: readonly NetworkLogEntry[] = [];
 
 interface PreviousRow {
   label: string;
@@ -309,8 +340,38 @@ export function InspectorModal({
     return {
       crashed: descriptor.crash !== null,
       at: descriptor.crash?.at ?? descriptor.savedAt ?? descriptor.t1,
+      present: descriptor.present,
     };
   }, [previous.session]);
+
+  const source = replay.replay?.source;
+  const view = useMemo<ReplayView | undefined>(
+    () =>
+      source && {
+        previous: mode === 'previous',
+        present: source.descriptor.present,
+        total: {
+          timeline: source.data.timeline.length,
+          network: source.data.network.length,
+          performance: source.data.performance.length,
+        },
+      },
+    [source, mode],
+  );
+  const inFlightIds = replay.replay?.at.inFlightIds;
+  const pending = useMemo<readonly NetworkLogEntry[]>(
+    () =>
+      source && inFlightIds && inFlightIds.size > 0
+        ? source.data.network.filter((entry) => inFlightIds.has(entry.id))
+        : NO_PENDING,
+    [source, inFlightIds],
+  );
+  const t = replay.replay?.t;
+  const sample = replay.replay?.at.sample ?? null;
+  const at = useMemo<ReplayAt | undefined>(
+    () => (t === undefined ? undefined : { t, pending, sample }),
+    [t, pending, sample],
+  );
 
   const lastMode = useRef(mode);
   useEffect(() => {
@@ -368,7 +429,7 @@ export function InspectorModal({
   };
 
   const searchable = LIST_TABS.includes(tab) && detailId === null;
-  const note = replayNote(tab, mode);
+  const note = replayNote(tab, mode, saved);
   const showBanner =
     mode === 'live' &&
     tab === 'timeline' &&
@@ -539,6 +600,7 @@ export function InspectorModal({
           <TimelineTab
             state={state}
             search={search}
+            view={view}
             selectedId={detailId}
             onSelect={setDetailId}
           />
@@ -547,12 +609,14 @@ export function InspectorModal({
           <NetworkTab
             state={state}
             search={search}
+            view={view}
+            at={at}
             selectedId={detailId}
             onSelect={setDetailId}
           />
         )}
         {tab === 'interactions' && (
-          <InteractionsTab state={state} search={search} />
+          <InteractionsTab state={state} search={search} view={view} />
         )}
         {tab === 'storage' && (
           <StorageTab
@@ -568,15 +632,18 @@ export function InspectorModal({
             keyboardShouldPersistTaps="handled"
           >
             {note ? <ReplayNote>{note}</ReplayNote> : null}
-            {tab === 'performance' && <PerformanceTab state={state} />}
+            {tab === 'performance' && (
+              <PerformanceTab state={state} view={view} at={at} />
+            )}
             {tab === 'screens' && (
               <ScreensTab
                 state={state}
+                view={view}
                 selectedId={detailId}
                 onSelect={setDetailId}
               />
             )}
-            {tab === 'startup' && <StartupTab state={state} />}
+            {tab === 'startup' && <StartupTab state={state} view={view} />}
             {tab === 'settings' && (
               <SettingsView
                 mode={mode}
