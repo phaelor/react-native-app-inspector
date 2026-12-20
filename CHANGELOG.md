@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased (0.4.0)
+
+### Fixed
+
+- **JS FPS and jank are measured across sample boundaries.** The frame that
+  closed a one-second sample was dropped, so the gap between it and the next
+  frame was never counted: a 300 ms stall right after a boundary showed as
+  50 FPS with no jank, and a stall of a full second as FPS 0.
+
 ## 0.3.1 — 2026-11-26
 
 ### Fixed

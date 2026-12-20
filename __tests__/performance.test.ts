@@ -113,3 +113,42 @@ describe('PerformanceMonitor frozen frames', () => {
     expect(onFreeze).not.toHaveBeenCalled();
   });
 });
+
+describe('PerformanceMonitor sample boundaries', () => {
+  const steady = (from: number, to: number, step = 20): number[] => {
+    const out: number[] = [];
+    for (let ts = from; ts <= to; ts += step) {
+      out.push(ts);
+    }
+    return out;
+  };
+
+  it('reads the same fps in the first and in later windows', () => {
+    const samples = run(steady(0, 3000));
+    expect(samples.map((s) => s.jsFps)).toEqual([50, 50, 50]);
+  });
+
+  it('measures a stall right after a boundary like one mid-window', () => {
+    const afterBoundary = run([...steady(0, 1000), ...steady(1300, 2000)]);
+    const midWindow = run([...steady(0, 500), ...steady(800, 1500)]);
+    expect(afterBoundary[1]).toMatchObject({
+      jsFps: 36,
+      jankyFrames: 1,
+      longestFrameMs: 300,
+    });
+    expect(midWindow[0]).toMatchObject({
+      jsFps: 36,
+      jankyFrames: 1,
+      longestFrameMs: 300,
+    });
+  });
+
+  it('keeps the real worst frame when the stall spans a whole interval', () => {
+    const samples = run([...steady(0, 1000), 3000]);
+    expect(samples[1]).toMatchObject({
+      jsFps: 1,
+      jankyFrames: 1,
+      longestFrameMs: 2000,
+    });
+  });
+});

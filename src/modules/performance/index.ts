@@ -201,7 +201,10 @@ export class PerformanceMonitor {
 
     if (ts - this.windowStart >= this.options.sampleIntervalMs) {
       this.emitSample(ts);
+      // The boundary frame seeds the next window, or the interval between it
+      // and the next frame would never be measured.
       this.window.reset();
+      this.window.record(ts);
       this.windowStart = ts;
     }
 
