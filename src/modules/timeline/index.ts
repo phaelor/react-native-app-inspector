@@ -84,6 +84,10 @@ export class Timeline {
     return this.sessionId;
   }
 
+  getStartedAt(): number {
+    return this.startedAt;
+  }
+
   getCurrentScreen(): string | undefined {
     return this.currentScreen;
   }

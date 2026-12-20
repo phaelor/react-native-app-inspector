@@ -1,0 +1,303 @@
+import type {
+  NetworkLogEntry,
+  PerformanceSample,
+  TimelineEvent,
+  TimelineEventType,
+  TimelineSeverity,
+} from './types';
+import {
+  isSecretKey,
+  redactText,
+  scrubPersistedUrl,
+} from '../modules/network/redact';
+
+export type TrackKey = 'timeline' | 'performance' | 'network';
+
+export interface TrackSpec<T> {
+  key: TrackKey;
+  /** Top-level array in the saved session. */
+  field: 'events' | 'performance' | 'network';
+  /** `span` entries have a duration; the others are instants. */
+  kind: 'point' | 'span';
+  /** Start of the entry, epoch ms. */
+  time(entry: T): number;
+  /** Newest entries kept. */
+  cap: number;
+  /** An entry whose JSON is longer is shrunk, then dropped. */
+  maxEntryChars: number;
+  /** Share of the space left after the fixed slices. */
+  weight: number;
+  /** Validate and scrub one entry; `null` drops it. Idempotent. */
+  sanitize(raw: unknown): T | null;
+  shrink?(entry: T): T;
+}
+
+export interface Track<T> extends TrackSpec<T> {
+  /** The entry as JSON within `maxEntryChars`, or `null` to drop it. */
+  encode(raw: unknown): string | null;
+}
+
+function defineTrack<T>(spec: TrackSpec<T>): Track<T> {
+  return {
+    ...spec,
+    encode(raw) {
+      const entry = spec.sanitize(raw);
+      if (entry === null) {
+        return null;
+      }
+      let text = JSON.stringify(entry);
+      if (text.length > spec.maxEntryChars && spec.shrink) {
+        text = JSON.stringify(spec.shrink(entry));
+      }
+      return text.length > spec.maxEntryChars ? null : text;
+    },
+  };
+}
+
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+const MAX_TEXT_INPUT = 2000;
+const MAX_DATA_KEYS = 20;
+const MAX_DATA_STRING = 512;
+const SHRUNK_LABEL = 512;
+const MAX_URL_CHARS = 512;
+
+const EVENT_TYPES: ReadonlySet<string> = new Set<TimelineEventType>([
+  'lifecycle',
+  'action',
+  'navigation',
+  'render',
+  'network',
+  'fps',
+  'memory',
+  'error',
+  'interaction',
+]);
+const SEVERITIES: ReadonlySet<string> = new Set<TimelineSeverity>([
+  'info',
+  'warn',
+  'error',
+]);
+
+function isEventType(value: string): value is TimelineEventType {
+  return EVENT_TYPES.has(value);
+}
+
+function isSeverity(value: string): value is TimelineSeverity {
+  return SEVERITIES.has(value);
+}
+
+/** A network label is `METHOD /path`; the path can carry an opaque token. */
+function scrubLabel(type: TimelineEventType, label: string): string {
+  const text = label.slice(0, MAX_TEXT_INPUT);
+  const space = text.indexOf(' ');
+  const labelled =
+    type === 'network' && space > 0
+      ? `${text.slice(0, space + 1)}${scrubPersistedUrl(text.slice(space + 1))}`
+      : text;
+  return redactText(labelled);
+}
+
+/**
+ * Key-based redaction cannot classify the values of an arbitrary payload, so
+ * only a few scalars are kept and an action keeps nothing.
+ */
+function scrubData(
+  type: TimelineEventType,
+  raw: unknown,
+): Record<string, unknown> | undefined {
+  if (type === 'action' || !isRecord(raw)) {
+    return undefined;
+  }
+  const out: Record<string, unknown> = {};
+  if (type === 'error') {
+    if (typeof raw.fatal === 'boolean') {
+      out.fatal = raw.fatal;
+    }
+    if (typeof raw.source === 'string') {
+      out.source = raw.source.slice(0, 64);
+    }
+  } else {
+    let kept = 0;
+    for (const [key, value] of Object.entries(raw)) {
+      if (kept >= MAX_DATA_KEYS) {
+        break;
+      }
+      if (key.length > 64 || isSecretKey(key)) {
+        continue;
+      }
+      if (typeof value === 'string') {
+        const text = value.slice(0, MAX_DATA_STRING);
+        out[key] =
+          type === 'network' && key === 'url'
+            ? scrubPersistedUrl(text)
+            : redactText(text);
+      } else if (typeof value === 'boolean' || isFiniteNumber(value)) {
+        out[key] = value;
+      } else {
+        continue;
+      }
+      kept++;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function sanitizeEvent(raw: unknown): TimelineEvent | null {
+  if (!isRecord(raw)) {
+    return null;
+  }
+  const { id, type, label, timestamp, sinceStartMs, severity } = raw;
+  if (
+    typeof id !== 'string' ||
+    typeof type !== 'string' ||
+    !isEventType(type) ||
+    typeof label !== 'string' ||
+    !isFiniteNumber(timestamp) ||
+    !isFiniteNumber(sinceStartMs) ||
+    typeof severity !== 'string' ||
+    !isSeverity(severity)
+  ) {
+    return null;
+  }
+  const event: TimelineEvent = {
+    id: id.slice(0, 64),
+    type,
+    label: scrubLabel(type, label),
+    timestamp,
+    sinceStartMs,
+    severity,
+  };
+  if (typeof raw.screen === 'string') {
+    event.screen = redactText(raw.screen.slice(0, 128));
+  }
+  if (isFiniteNumber(raw.durationMs)) {
+    event.durationMs = raw.durationMs;
+  }
+  const data = scrubData(type, raw.data);
+  if (data) {
+    event.data = data;
+  }
+  return event;
+}
+
+function shrinkEvent(event: TimelineEvent): TimelineEvent {
+  return {
+    ...event,
+    label: event.label.slice(0, SHRUNK_LABEL),
+    screen: event.screen?.slice(0, 128),
+    data: { truncated: true },
+  };
+}
+
+const OPTIONAL_SAMPLE_NUMBERS = [
+  'jsHeapUsedMb',
+  'jsHeapTotalMb',
+  'usedMemoryMb',
+  'cpuPercent',
+] as const;
+
+function sanitizePerformance(raw: unknown): PerformanceSample | null {
+  if (
+    !isRecord(raw) ||
+    !isFiniteNumber(raw.timestamp) ||
+    !isFiniteNumber(raw.jsFps) ||
+    !isFiniteNumber(raw.uiFps) ||
+    !isFiniteNumber(raw.jankyFrames) ||
+    !isFiniteNumber(raw.longestFrameMs)
+  ) {
+    return null;
+  }
+  const sample: PerformanceSample = {
+    timestamp: raw.timestamp,
+    jsFps: raw.jsFps,
+    uiFps: raw.uiFps,
+    jankyFrames: raw.jankyFrames,
+    longestFrameMs: raw.longestFrameMs,
+  };
+  for (const field of OPTIONAL_SAMPLE_NUMBERS) {
+    const value = raw[field];
+    if (isFiniteNumber(value)) {
+      sample[field] = value;
+    }
+  }
+  if (typeof raw.screen === 'string') {
+    sample.screen = redactText(raw.screen.slice(0, 128));
+  }
+  return sample;
+}
+
+/** Allowlist: bodies and headers are never written to disk. */
+function sanitizeNetwork(raw: unknown): NetworkLogEntry | null {
+  if (
+    !isRecord(raw) ||
+    typeof raw.id !== 'string' ||
+    typeof raw.method !== 'string' ||
+    typeof raw.url !== 'string' ||
+    !isFiniteNumber(raw.startedAt)
+  ) {
+    return null;
+  }
+  const entry: NetworkLogEntry = {
+    id: raw.id.slice(0, 64),
+    method: raw.method.slice(0, 16),
+    url: scrubPersistedUrl(raw.url.slice(0, MAX_URL_CHARS)).slice(
+      0,
+      MAX_URL_CHARS,
+    ),
+    startedAt: raw.startedAt,
+  };
+  if (isFiniteNumber(raw.status)) {
+    entry.status = raw.status;
+  }
+  if (isFiniteNumber(raw.durationMs)) {
+    entry.durationMs = raw.durationMs;
+  }
+  return entry;
+}
+
+const timeline = defineTrack<TimelineEvent>({
+  key: 'timeline',
+  field: 'events',
+  kind: 'point',
+  time: (event) => event.timestamp,
+  cap: 500,
+  maxEntryChars: 2048,
+  weight: 3,
+  sanitize: sanitizeEvent,
+  shrink: shrinkEvent,
+});
+
+const performance = defineTrack<PerformanceSample>({
+  key: 'performance',
+  field: 'performance',
+  kind: 'point',
+  time: (sample) => sample.timestamp,
+  cap: 500,
+  maxEntryChars: 320,
+  weight: 1,
+  sanitize: sanitizePerformance,
+});
+
+const network = defineTrack<NetworkLogEntry>({
+  key: 'network',
+  field: 'network',
+  kind: 'span',
+  time: (entry) => entry.startedAt,
+  cap: 500,
+  maxEntryChars: 720,
+  weight: 2,
+  sanitize: sanitizeNetwork,
+});
+
+/**
+ * Every buffer that is saved and replayed. A new buffer is one row here and
+ * one optional top-level array in the saved session.
+ */
+export const TRACKS = { timeline, performance, network };

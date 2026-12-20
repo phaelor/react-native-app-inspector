@@ -65,8 +65,9 @@ export interface AppInspectorConfig {
   /**
    * Optional key/value store (e.g. AsyncStorage) used to persist the last
    * session so it survives a crash/relaunch. When set, the previous session is
-   * loaded on `start()` and the current one is saved on `stop()` and on a fatal
-   * error. Read it back via {@link AppInspector.getPreviousSession}.
+   * loaded on `start()`; the current one is saved when the app leaves the
+   * foreground, on a fatal error and on `stop()`. Read it back via
+   * {@link AppInspector.getPreviousSession}.
    */
   storage?: PersistenceAdapter;
   /**
@@ -144,6 +145,8 @@ export interface PerformanceSample {
    * sampled natively. `undefined` until the native module provides it.
    */
   cpuPercent?: number;
+  /** Screen that was active when the sample was taken, if known. */
+  screen?: string;
 }
 
 /** A completed request reported by the native network interceptor. */

@@ -1,104 +1,190 @@
 import { AppInspector } from '../src/core';
-import type { PersistenceAdapter } from '../src/core/types';
-import { SessionPersistence } from '../src/modules/persistence';
+import { isQuiet, resetQuiet } from '../src/core/quiet';
+import type { PersistenceAdapter, TimelineEvent } from '../src/core/types';
+import { Timeline } from '../src/modules/timeline';
+import {
+  SessionPersistence,
+  type PreviousSessionStatus,
+  type SessionInput,
+} from '../src/modules/persistence';
+import {
+  SESSION_TTL_MS,
+  serializeSession,
+} from '../src/modules/persistence/format';
+
+const KEY = '@app-inspector/last-session';
+
+type MemoryAdapter = PersistenceAdapter & {
+  store: Map<string, string>;
+  setItem: jest.Mock<Promise<void>, [string, string]>;
+  removeItem: jest.Mock<Promise<void>, [string]>;
+};
 
 /** In-memory adapter standing in for AsyncStorage. */
-function memoryAdapter(): PersistenceAdapter & { store: Map<string, string> } {
+function memoryAdapter(): MemoryAdapter {
   const store = new Map<string, string>();
   return {
     store,
     getItem: (k) => Promise.resolve(store.get(k) ?? null),
-    setItem: (k, v) => {
+    setItem: jest.fn((k: string, v: string) => {
       store.set(k, v);
       return Promise.resolve();
-    },
-    removeItem: (k) => {
+    }),
+    removeItem: jest.fn((k: string) => {
       store.delete(k);
       return Promise.resolve();
-    },
+    }),
   };
 }
 
-describe('session persistence', () => {
-  it('saves the session on persist() and reloads it as the previous session', async () => {
-    const adapter = memoryAdapter();
+function event(i: number): TimelineEvent {
+  return {
+    id: `e${i}`,
+    type: 'lifecycle',
+    label: `event ${i}`,
+    timestamp: 1_000 + i,
+    sinceStartMs: i,
+    severity: 'info',
+  };
+}
 
-    AppInspector.configure({ storage: adapter });
+function savedValue(
+  patch: Partial<SessionInput> & { savedAt?: number; session?: string } = {},
+): string {
+  const { savedAt = Date.now(), ...rest } = patch;
+  return serializeSession(
+    {
+      session: 'previous-run',
+      startedAt: 1,
+      events: [event(1), event(2)],
+      ...rest,
+    },
+    { savedAt, reason: 'background' },
+  );
+}
+
+async function flush(): Promise<void> {
+  for (let i = 0; i < 5; i++) {
+    await Promise.resolve();
+  }
+}
+
+function lastWritten(adapter: MemoryAdapter): Record<string, unknown> {
+  const call = adapter.setItem.mock.calls.at(-1);
+  return JSON.parse(call?.[1] ?? '{}') as Record<string, unknown>;
+}
+
+describe('session persistence through the controller', () => {
+  afterEach(() => {
+    AppInspector.stop();
+    AppInspector.configure();
+  });
+
+  it('saves on persist() with the manual reason and a fresh session id', async () => {
+    const adapter = memoryAdapter();
     AppInspector.clear();
+    AppInspector.configure({ storage: adapter });
     AppInspector.trackNavigation('Home');
     AppInspector.trackAction('tap');
-
     await AppInspector.persist();
     expect(adapter.store.size).toBe(1);
+    expect(lastWritten(adapter)).toMatchObject({
+      version: 2,
+      reason: 'manual',
+    });
+  });
 
-    // Simulate a relaunch: a fresh configure + start loads the previous run.
+  it('keeps a save made right after clear()', async () => {
+    const adapter = memoryAdapter();
+    AppInspector.configure({ storage: adapter });
+    AppInspector.clear();
+    AppInspector.trackAction('tap');
+    await AppInspector.persist();
+    await flush();
+    expect(adapter.store.size).toBe(1);
+  });
+
+  it('reads a saved session of an earlier run', async () => {
+    const adapter = memoryAdapter();
+    adapter.store.set(KEY, savedValue());
     AppInspector.configure({ storage: adapter });
     AppInspector.start();
-    await Promise.resolve();
-    await Promise.resolve();
+    await flush();
 
     const previous = AppInspector.getPreviousSession();
-    AppInspector.stop();
-
-    expect(previous).not.toBeNull();
-    expect(previous?.events.length).toBeGreaterThanOrEqual(2);
+    expect(previous?.events).toHaveLength(2);
+    expect(previous).toMatchObject({ version: 2, reason: 'background' });
     expect(typeof previous?.savedAt).toBe('number');
+    expect(AppInspector.getPreviousSession()).toBe(previous);
   });
 
   it('is a no-op without a storage adapter', async () => {
     AppInspector.configure();
     await expect(AppInspector.persist()).resolves.toBeUndefined();
     expect(AppInspector.getPreviousSession()).toBeNull();
+    expect(AppInspector.getPreviousSessionStatus()).toBe('off');
   });
-});
 
-describe('SessionPersistence', () => {
-  const KEY = '@app-inspector/last-session';
-  const valid = { savedAt: 1, session: 's', startedAt: 0, events: [] };
+  it('never replays the previous session into the timeline or a listener', async () => {
+    const adapter = memoryAdapter();
+    adapter.store.set(KEY, savedValue());
+    const add = jest.spyOn(Timeline.prototype, 'add');
+    AppInspector.clear();
+    AppInspector.configure({ storage: adapter });
+    add.mockClear();
+    const seen = jest.fn();
+    const unsubscribe = AppInspector.subscribe(seen);
+    try {
+      AppInspector.start();
+      await flush();
+      expect(AppInspector.getPreviousSession()?.events).toHaveLength(2);
+      expect(add).not.toHaveBeenCalled();
+      expect(AppInspector.getState().timeline).toEqual([]);
+      expect(seen).not.toHaveBeenCalled();
+    } finally {
+      unsubscribe();
+      add.mockRestore();
+    }
+  });
 
-  function adapterWith(raw: string | null): PersistenceAdapter {
-    return {
-      getItem: () => Promise.resolve(raw),
-      setItem: () => Promise.resolve(),
-      removeItem: () => Promise.resolve(),
+  it('discards a stored session that belongs to the running session', async () => {
+    const adapter = memoryAdapter();
+    AppInspector.configure({ storage: adapter });
+    AppInspector.clear();
+    AppInspector.trackAction('tap');
+    await AppInspector.persist();
+
+    // A different adapter object over the same storage reloads our own save.
+    const sameStorage: PersistenceAdapter = {
+      getItem: (k) => adapter.getItem(k),
+      setItem: (k, v) => adapter.setItem(k, v),
+      removeItem: (k) => adapter.removeItem(k),
     };
-  }
-
-  const failing: PersistenceAdapter = {
-    getItem: () => Promise.reject(new Error('disk')),
-    setItem: () => Promise.reject(new Error('quota')),
-    removeItem: () => Promise.reject(new Error('disk')),
-  };
-
-  it('loads a well-formed session', async () => {
-    const p = new SessionPersistence(adapterWith(JSON.stringify(valid)));
-    await expect(p.loadPrevious()).resolves.toEqual(valid);
+    AppInspector.configure({ storage: sameStorage });
+    AppInspector.start();
+    await flush();
+    expect(AppInspector.getPreviousSession()).toBeNull();
+    expect(AppInspector.getPreviousSessionStatus()).toBe('none');
   });
 
-  it.each([
-    ['corrupt JSON', '{"savedAt":'],
-    ['a non-object', '42'],
-    ['events that are not an array', JSON.stringify({ ...valid, events: {} })],
-    ['a missing savedAt', JSON.stringify({ ...valid, savedAt: undefined })],
-  ])('returns null for %s', async (_case, raw) => {
-    const p = new SessionPersistence(adapterWith(raw));
-    await expect(p.loadPrevious()).resolves.toBeNull();
-  });
-
-  it('never throws when the adapter fails', async () => {
-    const p = new SessionPersistence(failing, KEY);
-    await expect(p.loadPrevious()).resolves.toBeNull();
-    await expect(
-      p.save({ session: 's', startedAt: 0, events: [] }),
-    ).resolves.toBeUndefined();
-    await expect(p.clear()).resolves.toBeUndefined();
-  });
-});
-
-describe('previous-session loading', () => {
-  afterEach(() => {
+  it('keeps the real previous session across configure, start, stop, configure, start', async () => {
+    const adapter = memoryAdapter();
+    adapter.store.set(KEY, savedValue());
+    AppInspector.clear();
+    AppInspector.configure({ storage: adapter });
+    AppInspector.start();
+    await flush();
+    AppInspector.trackAction('tap');
     AppInspector.stop();
-    AppInspector.configure();
+    await flush();
+    // stop() overwrote the key with this run's own session.
+    expect(lastWritten(adapter)).toMatchObject({ reason: 'stop' });
+
+    AppInspector.configure({ storage: adapter });
+    AppInspector.start();
+    await flush();
+    expect(AppInspector.getPreviousSession()?.session).toBe('previous-run');
+    expect(AppInspector.getPreviousSessionStatus()).toBe('ready');
   });
 
   it('ignores a load that finishes after configure() swapped the adapter', async () => {
@@ -117,12 +203,545 @@ describe('previous-session loading', () => {
     AppInspector.stop();
     AppInspector.configure({ storage: memoryAdapter() });
 
-    resolveOld(
-      JSON.stringify({ savedAt: 1, session: 'old', startedAt: 0, events: [] }),
-    );
-    await Promise.resolve();
-    await Promise.resolve();
+    resolveOld(savedValue());
+    await flush();
 
     expect(AppInspector.getPreviousSession()).toBeNull();
+  });
+
+  it('deletes the saved session on clear()', async () => {
+    const adapter = memoryAdapter();
+    adapter.store.set(KEY, savedValue());
+    AppInspector.configure({ storage: adapter });
+    AppInspector.start();
+    await flush();
+    expect(AppInspector.getPreviousSession()).not.toBeNull();
+
+    AppInspector.clear();
+    await flush();
+    expect(adapter.removeItem).toHaveBeenCalledWith(KEY);
+    expect(adapter.store.has(KEY)).toBe(false);
+    expect(AppInspector.getPreviousSession()).toBeNull();
+    expect(AppInspector.getPreviousSessionStatus()).toBe('none');
+  });
+
+  describe('leaving the foreground', () => {
+    beforeEach(async () => {
+      AppInspector.clear();
+    });
+
+    async function started(): Promise<MemoryAdapter> {
+      const adapter = memoryAdapter();
+      AppInspector.configure({ storage: adapter });
+      AppInspector.start();
+      await flush();
+      return adapter;
+    }
+
+    it('calls setItem before notifyAppState returns, for every non-active state', async () => {
+      const adapter = await started();
+      AppInspector.trackAction('tap');
+      AppInspector.notifyAppState('inactive');
+      expect(adapter.setItem).toHaveBeenCalledTimes(1);
+      expect(lastWritten(adapter)).toMatchObject({ reason: 'background' });
+      AppInspector.notifyAppState('background');
+      expect(adapter.setItem).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not save when the app becomes active', async () => {
+      const adapter = await started();
+      AppInspector.trackAction('tap');
+      AppInspector.notifyAppState('active');
+      expect(adapter.setItem).not.toHaveBeenCalled();
+    });
+
+    it('writes nothing for an empty session', async () => {
+      const adapter = await started();
+      AppInspector.clear();
+      AppInspector.notifyAppState('background');
+      AppInspector.stop();
+      await flush();
+      expect(adapter.setItem).not.toHaveBeenCalled();
+    });
+
+    it('saves the whole session, scrubbed, with the screen on samples', async () => {
+      const adapter = await started();
+      AppInspector.trackNavigation('Home');
+      AppInspector.trackNetwork({
+        method: 'GET',
+        url: 'https://u:SENT_PASS@api.example.com/o/0123456789abcdef0123456789abcdef?token=SENT_Q#access_token=SENT_F',
+        status: 200,
+        durationMs: 20,
+      });
+      AppInspector.trackAction('pay', { card: 'SENT_CARD' });
+      AppInspector.notifyAppState('background');
+      const value = adapter.setItem.mock.calls[0]?.[1] ?? '';
+      expect(value).not.toMatch(/SENT_|0123456789abcdef/);
+      const saved = JSON.parse(value) as Record<string, unknown>;
+      expect(saved.network).toHaveLength(1);
+      expect(saved.screens).toBeDefined();
+      expect(saved.device).toBeUndefined();
+    });
+
+    it('marks the inspector quiet around a save', async () => {
+      resetQuiet();
+      const adapter = await started();
+      AppInspector.trackAction('tap');
+      expect(isQuiet()).toBe(false);
+      AppInspector.notifyAppState('background');
+      expect(adapter.setItem).toHaveBeenCalled();
+      expect(isQuiet()).toBe(true);
+      resetQuiet();
+    });
+  });
+
+  describe('a fatal error', () => {
+    type Handler = (e: unknown, fatal?: boolean) => void;
+    const g = globalThis as { ErrorUtils?: unknown };
+    let original: unknown;
+    let previous: jest.Mock;
+    let installed: Handler;
+
+    beforeEach(() => {
+      AppInspector.clear();
+      original = g.ErrorUtils;
+      previous = jest.fn();
+      installed = previous;
+      g.ErrorUtils = {
+        getGlobalHandler: () => installed,
+        setGlobalHandler: (h: Handler) => {
+          installed = h;
+        },
+      };
+    });
+
+    afterEach(() => {
+      AppInspector.stop();
+      g.ErrorUtils = original;
+    });
+
+    it('is saved before the previous handler runs, and the reason sticks', async () => {
+      const adapter = memoryAdapter();
+      const order: string[] = [];
+      adapter.setItem.mockImplementation((k, v) => {
+        order.push('setItem');
+        adapter.store.set(k, v);
+        return Promise.resolve();
+      });
+      previous.mockImplementation(() => {
+        order.push('previous');
+      });
+      AppInspector.configure({ storage: adapter });
+      AppInspector.start();
+      await flush();
+
+      installed(new Error('kaboom'), true);
+      expect(order).toEqual(['setItem', 'previous']);
+      expect(lastWritten(adapter)).toMatchObject({ reason: 'fatal' });
+      expect(
+        (lastWritten(adapter).events as Array<{ label: string }>).at(-1)?.label,
+      ).toBe('kaboom');
+
+      AppInspector.notifyAppState('background');
+      expect(lastWritten(adapter)).toMatchObject({ reason: 'fatal' });
+    });
+
+    it('does not wait for a read that never settles', async () => {
+      const adapter = memoryAdapter();
+      adapter.getItem = () => new Promise<string | null>(() => undefined);
+      AppInspector.configure({ storage: adapter });
+      AppInspector.start();
+
+      installed(new Error('kaboom'), true);
+      expect(adapter.setItem).toHaveBeenCalledTimes(1);
+    });
+  });
+});
+
+describe('SessionPersistence', () => {
+  // Hanging adapters leave 5 s / 10 s timers behind; keep them off the real clock.
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+
+  afterEach(() => {
+    jest.clearAllTimers();
+    jest.useRealTimers();
+  });
+
+  function events(n: number): SessionInput {
+    return {
+      session: 'now',
+      startedAt: 1,
+      events: Array.from({ length: n }, (_, i) => event(i)),
+    };
+  }
+
+  function make(
+    adapter: PersistenceAdapter,
+    patch: {
+      read?: () => SessionInput | null;
+      getSessionId?: () => string;
+      onStatusChange?: () => void;
+      now?: () => number;
+    } = {},
+  ): SessionPersistence {
+    return new SessionPersistence(adapter, {
+      read: () => events(2),
+      getSessionId: () => 'now',
+      ...patch,
+    });
+  }
+
+  describe('previous session', () => {
+    it('reports each status change', async () => {
+      const adapter = memoryAdapter();
+      adapter.store.set(KEY, savedValue());
+      const seen: PreviousSessionStatus[] = [];
+      const p: SessionPersistence = make(adapter, {
+        onStatusChange: () => seen.push(p.getStatus()),
+      });
+      expect(p.getStatus()).toBe('off');
+      await p.load();
+      expect(seen).toEqual(['loading']);
+      expect(p.getPrevious()?.session).toBe('previous-run');
+      expect(seen).toEqual(['loading', 'ready']);
+    });
+
+    it.each<[string, string | null, PreviousSessionStatus]>([
+      ['nothing is stored', null, 'none'],
+      ['the value is corrupt', '{"savedAt":', 'unreadable'],
+      ['the version is newer', '{"version":3}', 'unreadable'],
+    ])('is %s -> %s', async (_case, stored, status) => {
+      const adapter = memoryAdapter();
+      if (stored !== null) {
+        adapter.store.set(KEY, stored);
+      }
+      const p = make(adapter);
+      await p.load();
+      expect(p.getPrevious()).toBeNull();
+      expect(p.getStatus()).toBe(status);
+    });
+
+    it('is unreadable when the adapter fails', async () => {
+      const adapter = memoryAdapter();
+      adapter.getItem = () => Promise.reject(new Error('disk'));
+      const p = make(adapter);
+      await p.load();
+      expect(p.getStatus()).toBe('unreadable');
+    });
+
+    it('parses once, on a timer, or on first request', async () => {
+      jest.useFakeTimers();
+      try {
+        const adapter = memoryAdapter();
+        adapter.store.set(KEY, savedValue());
+        const p = make(adapter);
+        await p.load();
+        expect(p.getStatus()).toBe('loading');
+        jest.advanceTimersByTime(0);
+        expect(p.getStatus()).toBe('ready');
+
+        const q = make(adapter);
+        await q.load();
+        expect(q.getPrevious()).not.toBeNull();
+        expect(q.getStatus()).toBe('ready');
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('reads the store only once', async () => {
+      const adapter = memoryAdapter();
+      const get = jest.spyOn(adapter, 'getItem');
+      const p = make(adapter);
+      await p.load();
+      await p.load();
+      expect(get).toHaveBeenCalledTimes(1);
+    });
+
+    it('discards and deletes a session older than seven days', async () => {
+      const adapter = memoryAdapter();
+      const now = Date.now();
+      adapter.store.set(
+        KEY,
+        savedValue({ savedAt: now - SESSION_TTL_MS - 1000 }),
+      );
+      const p = make(adapter, { now: () => now });
+      await p.load();
+      expect(p.getPrevious()).toBeNull();
+      await flush();
+      expect(p.getStatus()).toBe('none');
+      expect(adapter.removeItem).toHaveBeenCalledWith(KEY);
+    });
+
+    it('keeps a session just under seven days', async () => {
+      const adapter = memoryAdapter();
+      const now = Date.now();
+      adapter.store.set(
+        KEY,
+        savedValue({ savedAt: now - SESSION_TTL_MS + 1000 }),
+      );
+      const p = make(adapter, { now: () => now });
+      await p.load();
+      expect(p.getPrevious()).not.toBeNull();
+      expect(adapter.removeItem).not.toHaveBeenCalled();
+    });
+
+    it('does not delete a newer save when an expired one is parsed late', async () => {
+      const adapter = memoryAdapter();
+      const now = Date.now();
+      adapter.store.set(
+        KEY,
+        savedValue({ savedAt: now - SESSION_TTL_MS - 1000 }),
+      );
+      const p = make(adapter, { now: () => now });
+      await p.load();
+      await p.save('manual');
+      expect(p.getPrevious()).toBeNull();
+      await flush();
+      expect(adapter.removeItem).not.toHaveBeenCalled();
+      expect(adapter.store.get(KEY)).toContain('"session":"now"');
+    });
+
+    it('forgets the previous session on remove() and ignores a read still running', async () => {
+      const adapter = memoryAdapter();
+      let release: (raw: string) => void = () => undefined;
+      adapter.getItem = () =>
+        new Promise<string>((resolve) => {
+          release = resolve;
+        });
+      const p = make(adapter);
+      const loaded = p.load();
+      await p.remove();
+      release(savedValue());
+      await loaded;
+      expect(p.getPrevious()).toBeNull();
+      expect(p.getStatus()).toBe('none');
+    });
+  });
+
+  describe('save', () => {
+    it('writes a version 2 value with the reason', async () => {
+      const adapter = memoryAdapter();
+      await make(adapter).save('stop');
+      expect(lastWritten(adapter)).toMatchObject({
+        version: 2,
+        reason: 'stop',
+        session: 'now',
+      });
+    });
+
+    it('writes nothing for an empty session or without a source', async () => {
+      const adapter = memoryAdapter();
+      await make(adapter, { read: () => events(0) }).save('stop');
+      await make(adapter, { read: () => null }).save('stop');
+      expect(adapter.setItem).not.toHaveBeenCalled();
+    });
+
+    it('does not wait for a load that was never started', () => {
+      const adapter = memoryAdapter();
+      void make(adapter).save('manual');
+      expect(adapter.setItem).toHaveBeenCalledTimes(1);
+    });
+
+    it('waits for the initial read, then writes (non-FIFO adapter)', async () => {
+      const adapter = memoryAdapter();
+      let release: (raw: string | null) => void = () => undefined;
+      adapter.getItem = () =>
+        new Promise<string | null>((resolve) => {
+          release = resolve;
+        });
+      const p = make(adapter);
+      void p.load();
+      const saved = p.save('background');
+      await flush();
+      expect(adapter.setItem).not.toHaveBeenCalled();
+      release(savedValue());
+      await saved;
+      expect(adapter.setItem).toHaveBeenCalledTimes(1);
+      expect(p.getPrevious()?.session).toBe('previous-run');
+    });
+
+    it('stops waiting for the initial read after five seconds', async () => {
+      jest.useFakeTimers();
+      try {
+        const adapter = memoryAdapter();
+        adapter.getItem = () => new Promise<string | null>(() => undefined);
+        const p = make(adapter);
+        void p.load();
+        void p.save('stop');
+        jest.advanceTimersByTime(4999);
+        await flush();
+        expect(adapter.setItem).not.toHaveBeenCalled();
+        jest.advanceTimersByTime(1);
+        await flush();
+        expect(adapter.setItem).toHaveBeenCalledTimes(1);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('lets a fatal save through while the read is pending', () => {
+      const adapter = memoryAdapter();
+      adapter.getItem = () => new Promise<string | null>(() => undefined);
+      const p = make(adapter);
+      void p.load();
+      void p.save('fatal');
+      expect(adapter.setItem).toHaveBeenCalledTimes(1);
+      p.dispose();
+    });
+
+    it('coalesces checkpoints during a slow write into one trailing write', async () => {
+      const adapter = memoryAdapter();
+      const releases: Array<() => void> = [];
+      adapter.setItem.mockImplementation(
+        () =>
+          new Promise<void>((resolve) => {
+            releases.push(resolve);
+          }),
+      );
+      const p = make(adapter);
+      const all = [1, 2, 3, 4, 5].map(() => p.save('checkpoint'));
+      expect(adapter.setItem).toHaveBeenCalledTimes(1);
+      releases[0]?.();
+      await flush();
+      expect(adapter.setItem).toHaveBeenCalledTimes(2);
+      releases[1]?.();
+      await Promise.all(all);
+      expect(adapter.setItem).toHaveBeenCalledTimes(2);
+    });
+
+    it('lets background and fatal saves bypass a write in flight', () => {
+      const adapter = memoryAdapter();
+      adapter.setItem.mockImplementation(
+        () => new Promise<void>(() => undefined),
+      );
+      const p = make(adapter);
+      void p.save('checkpoint');
+      void p.save('background');
+      void p.save('fatal');
+      expect(adapter.setItem).toHaveBeenCalledTimes(3);
+      p.dispose();
+    });
+
+    it('gives up on a write that never settles after ten seconds', async () => {
+      jest.useFakeTimers();
+      try {
+        const adapter = memoryAdapter();
+        adapter.setItem.mockImplementation(
+          () => new Promise<void>(() => undefined),
+        );
+        const p = make(adapter);
+        void p.save('checkpoint');
+        const next = p.save('checkpoint');
+        jest.advanceTimersByTime(9999);
+        await flush();
+        expect(adapter.setItem).toHaveBeenCalledTimes(1);
+        jest.advanceTimersByTime(1);
+        await flush();
+        expect(adapter.setItem).toHaveBeenCalledTimes(2);
+        jest.advanceTimersByTime(10_000);
+        await next;
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('does not throw, reject or log when the adapter fails', async () => {
+      const spies = (['log', 'warn', 'error'] as const).map((level) =>
+        jest.spyOn(console, level).mockImplementation(() => undefined),
+      );
+      try {
+        const rejecting: PersistenceAdapter = {
+          getItem: () => Promise.reject(new Error('disk')),
+          setItem: () => Promise.reject(new Error('quota')),
+          removeItem: () => Promise.reject(new Error('disk')),
+        };
+        const throwing: PersistenceAdapter = {
+          getItem: () => {
+            throw new Error('sync');
+          },
+          setItem: () => {
+            throw new Error('sync');
+          },
+          removeItem: () => {
+            throw new Error('sync');
+          },
+        };
+        for (const adapter of [rejecting, throwing]) {
+          const p = make(adapter);
+          await expect(p.load()).resolves.toBeUndefined();
+          await expect(p.save('background')).resolves.toBeUndefined();
+          await expect(p.save('checkpoint')).resolves.toBeUndefined();
+          await expect(p.remove()).resolves.toBeUndefined();
+        }
+        spies.forEach((spy) => expect(spy).not.toHaveBeenCalled());
+      } finally {
+        spies.forEach((spy) => spy.mockRestore());
+      }
+    });
+
+    it('survives a source that throws', async () => {
+      const adapter = memoryAdapter();
+      const p = make(adapter, {
+        read: () => {
+          throw new Error('boom');
+        },
+      });
+      await expect(p.save('stop')).resolves.toBeUndefined();
+      expect(adapter.setItem).not.toHaveBeenCalled();
+    });
+
+    it('does nothing after dispose()', async () => {
+      const adapter = memoryAdapter();
+      const p = make(adapter);
+      p.dispose();
+      await p.save('stop');
+      await p.load();
+      expect(adapter.setItem).not.toHaveBeenCalled();
+      expect(p.getStatus()).toBe('off');
+    });
+  });
+
+  describe('remove', () => {
+    it('does not delete a save made after it was called', async () => {
+      const adapter = memoryAdapter();
+      const releases: Array<() => void> = [];
+      adapter.setItem.mockImplementation(
+        () =>
+          new Promise<void>((resolve) => {
+            releases.push(resolve);
+          }),
+      );
+      const p = make(adapter);
+      void p.save('checkpoint');
+      const removed = p.remove();
+      const saved = p.save('manual');
+      releases.forEach((release) => release());
+      await Promise.all([removed, saved]);
+      await flush();
+      expect(adapter.setItem).toHaveBeenCalledTimes(2);
+      expect(adapter.removeItem).not.toHaveBeenCalled();
+    });
+
+    it('deletes the key after a write in flight settles', async () => {
+      const adapter = memoryAdapter();
+      let release: () => void = () => undefined;
+      adapter.setItem.mockImplementation(
+        () =>
+          new Promise<void>((resolve) => {
+            release = resolve;
+          }),
+      );
+      const p = make(adapter);
+      void p.save('checkpoint');
+      const removed = p.remove();
+      await flush();
+      expect(adapter.removeItem).not.toHaveBeenCalled();
+      release();
+      await removed;
+      expect(adapter.removeItem).toHaveBeenCalledWith(KEY);
+    });
   });
 });

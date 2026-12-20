@@ -108,6 +108,26 @@ describe('AppInspector controller', () => {
     });
   });
 
+  it('stamps performance samples with the current screen once one is known', () => {
+    jest.useFakeTimers();
+    try {
+      AppInspector.start();
+      jest.advanceTimersByTime(2500);
+      const before = AppInspector.getState().performance;
+      expect(before.length).toBeGreaterThan(0);
+      expect(before.every((s) => s.screen === undefined)).toBe(true);
+
+      AppInspector.trackNavigation('Checkout');
+      jest.advanceTimersByTime(2500);
+      const after = AppInspector.getState().performance.slice(before.length);
+      expect(after.length).toBeGreaterThan(0);
+      expect(after.every((s) => s.screen === 'Checkout')).toBe(true);
+    } finally {
+      AppInspector.stop();
+      jest.useRealTimers();
+    }
+  });
+
   it('merges module flags over the defaults', () => {
     AppInspector.configure({ modules: { network: false } });
     const { modules } = AppInspector.getConfig();

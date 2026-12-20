@@ -8,6 +8,7 @@ import type {
   NetworkCaptureOptions,
   NetworkLogEntry,
   PerformanceSample,
+  PersistenceAdapter,
   TimelineCorrelation,
   TimelineEvent,
 } from './types';
@@ -28,7 +29,12 @@ import { ActionLogger } from '../modules/actions';
 import { ErrorTracker } from '../modules/errors';
 import {
   SessionPersistence,
+  toPersistedSession,
+  type ParsedSession,
   type PersistedSession,
+  type PersistReason,
+  type PreviousSessionStatus,
+  type SessionInput,
 } from '../modules/persistence';
 import {
   asyncStorageAdapter,
@@ -123,10 +129,15 @@ const DEFAULT_CONFIG: ResolvedConfig = {
 class AppInspectorController {
   private config: ResolvedConfig = DEFAULT_CONFIG;
   private persistence: SessionPersistence | null = null;
+  private persistenceAdapter: PersistenceAdapter | null = null;
+  private readonly previousListeners = new Set<() => void>();
+  private previousPublic: {
+    parsed: ParsedSession;
+    value: PersistedSession;
+  } | null = null;
   private storages: StorageInspectorAdapter[] = [];
   private clipboard: ClipboardAdapter | null = null;
   private clipboardFallback: ClipboardAdapter | null = null;
-  private previousSession: PersistedSession | null = null;
   private running = false;
   private readonly store = new InspectorStore(DEFAULT_CONFIG.maxEntries);
   private perf: PerformanceMonitor | null = null;
@@ -181,7 +192,7 @@ class AppInspectorController {
       // Persist before a fatal error takes the process down, so the session is
       // inspectable after relaunch.
       if (entry.fatal) {
-        void this.persist();
+        void this.save('fatal');
       }
     },
   });
@@ -213,12 +224,56 @@ class AppInspectorController {
       network: { ...DEFAULT_CONFIG.network, ...config.network },
     };
     this.store.setMaxEntries(this.config.maxEntries);
-    this.persistence = storage ? new SessionPersistence(storage) : null;
+    this.setPersistence(storage ?? null);
     this.storages =
       storages ??
       (isAsyncStorageLike(storage) ? [asyncStorageAdapter(storage)] : []);
     this.clipboard = clipboard ?? null;
-    this.previousSession = null;
+  }
+
+  /**
+   * Keep the same instance for the same adapter object, so a second
+   * `configure()` does not forget the previous session it already loaded.
+   */
+  private setPersistence(adapter: PersistenceAdapter | null): void {
+    if (adapter === this.persistenceAdapter) {
+      return;
+    }
+    this.persistence?.dispose();
+    this.persistenceAdapter = adapter;
+    this.persistence = adapter
+      ? new SessionPersistence(adapter, {
+          getSessionId: () => this.timeline.getSessionId(),
+          read: () => this.readSession(),
+          onStatusChange: () => this.emitPreviousStatus(),
+        })
+      : null;
+    this.emitPreviousStatus();
+  }
+
+  private emitPreviousStatus(): void {
+    for (const listener of this.previousListeners) {
+      listener();
+    }
+  }
+
+  private readSession(): SessionInput {
+    const state = this.store.getState();
+    const { modules } = this.config;
+    return {
+      session: this.timeline.getSessionId(),
+      startedAt: this.timeline.getStartedAt(),
+      events: this.timeline.getEvents(),
+      performance: modules.performance ? state.performance : undefined,
+      network: modules.network ? state.network : undefined,
+      screens: modules.slowScreens ? state.screens : undefined,
+      startup: state.startup,
+      device: state.device,
+    };
+  }
+
+  private save(reason: PersistReason): Promise<void> {
+    return this.persistence?.save(reason) ?? Promise.resolve();
   }
 
   getStorages(): StorageInspectorAdapter[] {
@@ -257,15 +312,7 @@ class AppInspectorController {
     this.running = true;
     this.lastSample = null;
 
-    const persistence = this.persistence;
-    if (persistence) {
-      void persistence.loadPrevious().then((session) => {
-        // A configure() while loading swapped the adapter; this result is stale.
-        if (this.persistence === persistence) {
-          this.previousSession = session;
-        }
-      });
-    }
+    void this.persistence?.load();
 
     if (this.config.modules.deviceInfo && this.deviceInfoProvider) {
       this.store.setDevice(this.deviceInfoProvider());
@@ -342,7 +389,9 @@ class AppInspectorController {
 
   /** Store a sample and raise timeline events for FPS drops / memory jumps. */
   private handlePerfSample(sample: PerformanceSample): void {
-    this.store.pushPerformance(sample);
+    const screen = this.timeline.getCurrentScreen();
+    const stamped = screen === undefined ? sample : { ...sample, screen };
+    this.store.pushPerformance(stamped);
 
     if (this.config.modules.slowScreens) {
       this.screenMonitor.recordSample({
@@ -372,7 +421,7 @@ class AppInspectorController {
         this.timeline.trackMemory(prev.usedMemoryMb, sample.usedMemoryMb);
       }
     }
-    this.lastSample = sample;
+    this.lastSample = stamped;
   }
 
   private handleFreeze(stallMs: number): void {
@@ -397,6 +446,7 @@ class AppInspectorController {
       this.notifyAppActive();
     } else {
       this.perf?.pause();
+      void this.save('background');
     }
   }
 
@@ -409,20 +459,41 @@ class AppInspectorController {
     this.networkLogger?.stop();
     this.networkLogger = null;
     this.errorTracker.stop();
-    void this.persist();
+    void this.save('stop');
     this.running = false;
   }
 
-  /** The session persisted before the last crash/relaunch, if any. */
+  /**
+   * The session saved by the previous run, if any. It is present after most
+   * launches, not only after a crash: check `reason`.
+   */
   getPreviousSession(): PersistedSession | null {
-    return this.previousSession;
+    const parsed = this.persistence?.getPrevious() ?? null;
+    if (!parsed) {
+      return null;
+    }
+    if (this.previousPublic?.parsed !== parsed) {
+      this.previousPublic = { parsed, value: toPersistedSession(parsed) };
+    }
+    return this.previousPublic.value;
+  }
+
+  /** @internal */
+  getPreviousSessionStatus(): PreviousSessionStatus {
+    return this.persistence?.getStatus() ?? 'off';
+  }
+
+  /** @internal Fires on every change of the previous-session status. */
+  subscribePreviousSession(listener: () => void): () => void {
+    this.previousListeners.add(listener);
+    return () => {
+      this.previousListeners.delete(listener);
+    };
   }
 
   /** Save the current session now (best-effort; no-op without `storage`). */
-  async persist(): Promise<void> {
-    if (this.persistence) {
-      await this.persistence.save(this.timeline.export());
-    }
+  persist(): Promise<void> {
+    return this.save('manual');
   }
 
   isRunning(): boolean {
@@ -580,6 +651,7 @@ class AppInspectorController {
     this.screenMonitor.clear();
     this.interactionTracker.clear();
     this.store.clear();
+    void this.persistence?.remove();
   }
 }
 
