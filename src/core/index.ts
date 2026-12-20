@@ -142,7 +142,12 @@ class AppInspectorController {
   private readonly store = new InspectorStore(DEFAULT_CONFIG.maxEntries);
   private perf: PerformanceMonitor | null = null;
   private readonly timeline = new Timeline({
-    onChange: (events) => this.store.setTimeline(events),
+    onChange: (events) => {
+      this.store.setTimeline(events);
+      if (events[events.length - 1]?.severity === 'error') {
+        this.persistence?.noteProblem();
+      }
+    },
   });
   private readonly screenMonitor = new ScreenMonitor({
     onChange: (reports) => this.store.setScreens(reports),
@@ -263,7 +268,7 @@ class AppInspectorController {
     return {
       session: this.timeline.getSessionId(),
       startedAt: this.timeline.getStartedAt(),
-      events: this.timeline.getEvents(),
+      events: state.timeline,
       performance: modules.performance ? state.performance : undefined,
       network: modules.network ? state.network : undefined,
       screens: modules.slowScreens ? state.screens : undefined,
@@ -313,6 +318,7 @@ class AppInspectorController {
     this.lastSample = null;
 
     void this.persistence?.load();
+    this.persistence?.startCheckpoints();
 
     if (this.config.modules.deviceInfo && this.deviceInfoProvider) {
       this.store.setDevice(this.deviceInfoProvider());
@@ -460,6 +466,7 @@ class AppInspectorController {
     this.networkLogger = null;
     this.errorTracker.stop();
     void this.save('stop');
+    this.persistence?.stopCheckpoints();
     this.running = false;
   }
 

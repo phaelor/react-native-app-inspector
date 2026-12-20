@@ -22,10 +22,48 @@ export {
 const KEY = '@app-inspector/last-session';
 const LOAD_TIMEOUT_MS = 5000;
 const WRITE_TIMEOUT_MS = 10_000;
+const CHECKPOINT_FIRST_MS = 2000;
+const CHECKPOINT_MS = 30_000;
+// Performance samples change every second; on their own they are not worth a
+// write more often than this.
+const PERF_ONLY_WRITE_MS = 120_000;
+// Face ID, permission dialogs and the share sheet fire lifecycle saves in bursts.
+const LIFECYCLE_MIN_GAP_MS = 2000;
+const FAILURES_BEFORE_BACKOFF = 3;
+const BACKOFF_MS = 300_000;
 // How long after a save the inspector must not report problems it caused.
 const QUIET_MS = 3000;
 
 type TimerHandle = ReturnType<typeof setTimeout>;
+
+// What the last write covered. Slices that change on every performance sample
+// (performance, screens) are left out: they must not count as a change.
+interface Written {
+  events: SessionInput['events'];
+  network: SessionInput['network'];
+  startup: SessionInput['startup'];
+  device: SessionInput['device'];
+  performance: SessionInput['performance'];
+}
+
+function coverage(input: SessionInput): Written {
+  return {
+    events: input.events,
+    network: input.network,
+    startup: input.startup,
+    device: input.device,
+    performance: input.performance,
+  };
+}
+
+function sameContent(a: Written, b: Written): boolean {
+  return (
+    a.events === b.events &&
+    a.network === b.network &&
+    a.startup === b.startup &&
+    a.device === b.device
+  );
+}
 
 /** `off` until a load starts; `none` means nothing usable was stored. */
 export type PreviousSessionStatus =
@@ -76,6 +114,14 @@ export class SessionPersistence {
   private trailing: Promise<void> | null = null;
   private lastPut: Promise<void> | null = null;
   private writes = 0;
+  private checkpointTimer: TimerHandle | null = null;
+  private checkpointAt = 0;
+  private checkpointsOn = false;
+  private startedAt = 0;
+  private lastWriteAt = -Infinity;
+  private written: Written | null = null;
+  private failures = 0;
+  private backoffUntil = 0;
 
   constructor(
     adapter: PersistenceAdapter,
@@ -200,7 +246,97 @@ export class SessionPersistence {
         this.loadWaiters.push(resolve);
       }).then(() => this.save(reason));
     }
+    if (this.tooSoon(reason)) {
+      return Promise.resolve();
+    }
     return reason === 'checkpoint' ? this.checkpoint() : this.write(reason);
+  }
+
+  /** Begin saving every 30 s (first after 2 s). Does nothing once running. */
+  startCheckpoints(): void {
+    if (this.checkpointsOn || this.disposed) {
+      return;
+    }
+    this.checkpointsOn = true;
+    this.startedAt = this.now();
+    this.scheduleCheckpoint(CHECKPOINT_FIRST_MS);
+  }
+
+  stopCheckpoints(): void {
+    this.checkpointsOn = false;
+    if (this.checkpointTimer !== null) {
+      this.clearTimer(this.checkpointTimer);
+      this.checkpointTimer = null;
+    }
+  }
+
+  /** A problem was recorded: bring the next checkpoint forward. */
+  noteProblem(): void {
+    if (!this.checkpointsOn) {
+      return;
+    }
+    const base = Math.max(this.lastWriteAt, this.startedAt);
+    const delay = Math.max(0, base + CHECKPOINT_FIRST_MS - this.now());
+    if (this.now() + delay < this.checkpointAt) {
+      this.scheduleCheckpoint(delay);
+    }
+  }
+
+  private scheduleCheckpoint(delay: number): void {
+    if (this.checkpointTimer !== null) {
+      this.clearTimer(this.checkpointTimer);
+    }
+    this.checkpointAt = this.now() + delay;
+    this.checkpointTimer = this.setTimer(() => {
+      this.checkpointTimer = null;
+      if (!this.checkpointsOn) {
+        return;
+      }
+      this.scheduleCheckpoint(CHECKPOINT_MS);
+      this.tick();
+    }, delay);
+  }
+
+  private tick(): void {
+    const now = this.now();
+    if (now < this.backoffUntil) {
+      return;
+    }
+    let input: SessionInput | null;
+    try {
+      input = this.read();
+    } catch {
+      return;
+    }
+    if (!input || isEmptySession(input)) {
+      return;
+    }
+    const current = coverage(input);
+    const changed = !this.written || !sameContent(this.written, current);
+    const perfChanged = this.written?.performance !== current.performance;
+    if (
+      changed ||
+      (perfChanged && now - this.lastWriteAt >= PERF_ONLY_WRITE_MS)
+    ) {
+      void this.save('checkpoint');
+    }
+  }
+
+  private tooSoon(reason: PersistReason): boolean {
+    if (reason !== 'background' && reason !== 'stop') {
+      return false;
+    }
+    if (this.now() - this.lastWriteAt >= LIFECYCLE_MIN_GAP_MS) {
+      return false;
+    }
+    try {
+      const input = this.read();
+      return (
+        !!input && !!this.written && sameContent(this.written, coverage(input))
+      );
+    } catch {
+      return false;
+    }
   }
 
   private checkpoint(): Promise<void> {
@@ -222,11 +358,13 @@ export class SessionPersistence {
 
   private write(reason: PersistReason): Promise<void> {
     let value: string;
+    let covered: Written;
     try {
       const input = this.read();
       if (!input || isEmptySession(input)) {
         return Promise.resolve();
       }
+      covered = coverage(input);
       value = serializeSession(input, {
         savedAt: this.now(),
         reason: this.fatal ? 'fatal' : reason,
@@ -237,26 +375,48 @@ export class SessionPersistence {
     markQuiet(QUIET_MS, this.now());
     this.overwritten = true;
     this.writes++;
-    const put = this.put(value).then(() => markQuiet(QUIET_MS, this.now()));
+    this.lastWriteAt = this.now();
+    this.written = covered;
+    const put = this.put(value).then((ok) => {
+      markQuiet(QUIET_MS, this.now());
+      if (ok) {
+        this.failures = 0;
+        return;
+      }
+      // What was not stored still counts as unsaved.
+      if (this.written === covered) {
+        this.written = null;
+      }
+      if (++this.failures >= FAILURES_BEFORE_BACKOFF) {
+        this.failures = 0;
+        this.backoffUntil = this.now() + BACKOFF_MS;
+      }
+    });
     this.lastPut = put;
     return put;
   }
 
   /** Resolves once the write settled or was given up on; never rejects. */
-  private put(value: string): Promise<void> {
-    return new Promise<void>((resolve) => {
-      let timer: TimerHandle | null = this.setTimer(resolve, WRITE_TIMEOUT_MS);
-      const done = (): void => {
+  private put(value: string): Promise<boolean> {
+    return new Promise<boolean>((resolve) => {
+      let timer: TimerHandle | null = this.setTimer(
+        () => resolve(false),
+        WRITE_TIMEOUT_MS,
+      );
+      const done = (ok: boolean): void => {
         if (timer !== null) {
           this.clearTimer(timer);
           timer = null;
         }
-        resolve();
+        resolve(ok);
       };
       try {
-        Promise.resolve(this.adapter.setItem(this.key, value)).then(done, done);
+        Promise.resolve(this.adapter.setItem(this.key, value)).then(
+          () => done(true),
+          () => done(false),
+        );
       } catch {
-        done();
+        done(false);
       }
     });
   }
@@ -266,6 +426,8 @@ export class SessionPersistence {
     this.epoch++;
     this.raw = null;
     this.previous = null;
+    this.written = null;
+    this.lastWriteAt = -Infinity;
     if (this.parseTimer !== null) {
       this.clearTimer(this.parseTimer);
       this.parseTimer = null;
@@ -280,6 +442,8 @@ export class SessionPersistence {
     }
     // A save made after clear() is newer than what is being deleted.
     if (writes === this.writes) {
+      this.written = null;
+      this.lastWriteAt = -Infinity;
       await this.removeKey();
     }
   }
@@ -295,6 +459,7 @@ export class SessionPersistence {
   /** Stop all timers and ignore anything still pending. */
   dispose(): void {
     this.disposed = true;
+    this.stopCheckpoints();
     if (this.parseTimer !== null) {
       this.clearTimer(this.parseTimer);
       this.parseTimer = null;

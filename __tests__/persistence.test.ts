@@ -225,6 +225,60 @@ describe('session persistence through the controller', () => {
     expect(AppInspector.getPreviousSessionStatus()).toBe('none');
   });
 
+  describe('checkpoints through the controller', () => {
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it('first writes 2 s after start() and stops with stop()', async () => {
+      jest.useFakeTimers();
+      const adapter = memoryAdapter();
+      AppInspector.clear();
+      AppInspector.configure({
+        storage: adapter,
+        modules: { performance: false },
+      });
+      AppInspector.start();
+      AppInspector.trackAction('tap');
+      jest.advanceTimersByTime(1999);
+      await flush();
+      expect(adapter.setItem).not.toHaveBeenCalled();
+      jest.advanceTimersByTime(1);
+      await flush();
+      expect(adapter.setItem).toHaveBeenCalledTimes(1);
+      expect(lastWritten(adapter)).toMatchObject({ reason: 'checkpoint' });
+
+      AppInspector.stop();
+      await flush();
+      const afterStop = adapter.setItem.mock.calls.length;
+      AppInspector.trackAction('after stop');
+      jest.advanceTimersByTime(120_000);
+      await flush();
+      expect(adapter.setItem).toHaveBeenCalledTimes(afterStop);
+    });
+
+    it('pulls the next checkpoint forward when an error is recorded', async () => {
+      jest.useFakeTimers();
+      const adapter = memoryAdapter();
+      AppInspector.clear();
+      AppInspector.configure({
+        storage: adapter,
+        modules: { performance: false },
+      });
+      AppInspector.start();
+      AppInspector.trackAction('tap');
+      jest.advanceTimersByTime(2000);
+      await flush();
+      expect(adapter.setItem).toHaveBeenCalledTimes(1);
+
+      jest.advanceTimersByTime(5000);
+      AppInspector.getTimeline().trackError('boom', 'error');
+      jest.advanceTimersByTime(0);
+      await flush();
+      expect(adapter.setItem).toHaveBeenCalledTimes(2);
+    });
+  });
+
   describe('leaving the foreground', () => {
     beforeEach(async () => {
       AppInspector.clear();
@@ -244,6 +298,7 @@ describe('session persistence through the controller', () => {
       AppInspector.notifyAppState('inactive');
       expect(adapter.setItem).toHaveBeenCalledTimes(1);
       expect(lastWritten(adapter)).toMatchObject({ reason: 'background' });
+      AppInspector.trackAction('tap again');
       AppInspector.notifyAppState('background');
       expect(adapter.setItem).toHaveBeenCalledTimes(2);
     });
@@ -701,6 +756,197 @@ describe('SessionPersistence', () => {
       await p.load();
       expect(adapter.setItem).not.toHaveBeenCalled();
       expect(p.getStatus()).toBe('off');
+    });
+  });
+
+  describe('checkpoints', () => {
+    interface Source {
+      events: TimelineEvent[];
+      network: NonNullable<SessionInput['network']>;
+      performance: NonNullable<SessionInput['performance']>;
+    }
+
+    function setup(adapter: PersistenceAdapter = memoryAdapter()): {
+      p: SessionPersistence;
+      src: Source;
+      adapter: PersistenceAdapter;
+    } {
+      const src: Source = { events: [event(1)], network: [], performance: [] };
+      const p = make(adapter, {
+        read: () => ({
+          session: 'now',
+          startedAt: 1,
+          events: src.events,
+          network: src.network,
+          performance: src.performance,
+        }),
+      });
+      return { p, src, adapter };
+    }
+
+    async function advance(ms: number): Promise<void> {
+      jest.advanceTimersByTime(ms);
+      await flush();
+    }
+
+    function sample(
+      i: number,
+    ): NonNullable<SessionInput['performance']>[number] {
+      return {
+        timestamp: i,
+        jsFps: 60,
+        uiFps: 60,
+        jankyFrames: 0,
+        longestFrameMs: 16,
+      };
+    }
+
+    it('writes first after 2 s, then only when something changed', async () => {
+      const { p, src, adapter } = setup(memoryAdapter());
+      const mem = adapter as MemoryAdapter;
+      p.startCheckpoints();
+      await advance(1999);
+      expect(mem.setItem).not.toHaveBeenCalled();
+      await advance(1);
+      expect(mem.setItem).toHaveBeenCalledTimes(1);
+      expect(lastWritten(mem)).toMatchObject({ reason: 'checkpoint' });
+
+      await advance(60_000);
+      expect(mem.setItem).toHaveBeenCalledTimes(1);
+
+      src.events = [...src.events, event(2)];
+      await advance(30_000);
+      expect(mem.setItem).toHaveBeenCalledTimes(2);
+      p.stopCheckpoints();
+    });
+
+    it('writes once per 30 s while the timeline keeps changing', async () => {
+      const { p, src, adapter } = setup(memoryAdapter());
+      const mem = adapter as MemoryAdapter;
+      p.startCheckpoints();
+      await advance(2000);
+      for (let i = 0; i < 4; i++) {
+        src.events = [...src.events, event(10 + i)];
+        await advance(30_000);
+      }
+      expect(mem.setItem).toHaveBeenCalledTimes(5);
+      p.stopCheckpoints();
+    });
+
+    it('writes performance-only changes at most once per 120 s', async () => {
+      const { p, src, adapter } = setup(memoryAdapter());
+      const mem = adapter as MemoryAdapter;
+      p.startCheckpoints();
+      await advance(2000);
+      const writes: number[] = [];
+      for (let t = 1; t <= 300; t++) {
+        src.performance = [...src.performance, sample(t)];
+        const before = mem.setItem.mock.calls.length;
+        await advance(1000);
+        if (mem.setItem.mock.calls.length > before) {
+          writes.push(t);
+        }
+      }
+      // first write at 2 s, then one every 120 s: well under one per 30 s.
+      expect(mem.setItem).toHaveBeenCalledTimes(3);
+      expect((writes[1] ?? 0) - (writes[0] ?? 0)).toBeGreaterThanOrEqual(120);
+      p.stopCheckpoints();
+    });
+
+    it('brings the next checkpoint forward after a problem', async () => {
+      const { p, src, adapter } = setup(memoryAdapter());
+      const mem = adapter as MemoryAdapter;
+      p.startCheckpoints();
+      await advance(2000);
+      expect(mem.setItem).toHaveBeenCalledTimes(1);
+
+      await advance(500);
+      src.events = [...src.events, event(2)];
+      p.noteProblem();
+      await advance(1400);
+      expect(mem.setItem).toHaveBeenCalledTimes(1);
+      await advance(100);
+      expect(mem.setItem).toHaveBeenCalledTimes(2);
+
+      // The regular cadence restarts from there.
+      src.events = [...src.events, event(3)];
+      await advance(29_000);
+      expect(mem.setItem).toHaveBeenCalledTimes(2);
+      await advance(1000);
+      expect(mem.setItem).toHaveBeenCalledTimes(3);
+      p.stopCheckpoints();
+    });
+
+    it('does nothing about a problem when checkpoints are off', async () => {
+      const { p, adapter } = setup(memoryAdapter());
+      p.noteProblem();
+      await advance(60_000);
+      expect((adapter as MemoryAdapter).setItem).not.toHaveBeenCalled();
+    });
+
+    it('backs off for 300 s after three failed writes', async () => {
+      const adapter = memoryAdapter();
+      adapter.setItem.mockImplementation(() =>
+        Promise.reject(new Error('quota')),
+      );
+      const { p, src } = setup(adapter);
+      p.startCheckpoints();
+      await advance(2000);
+      await advance(30_000);
+      await advance(30_000);
+      expect(adapter.setItem).toHaveBeenCalledTimes(3);
+
+      src.events = [...src.events, event(2)];
+      await advance(240_000);
+      expect(adapter.setItem).toHaveBeenCalledTimes(3);
+      await advance(60_000);
+      expect(adapter.setItem.mock.calls.length).toBeGreaterThan(3);
+      p.stopCheckpoints();
+    });
+
+    it('leaves no timer behind after stopCheckpoints() or dispose()', async () => {
+      const { p } = setup(memoryAdapter());
+      p.startCheckpoints();
+      expect(jest.getTimerCount()).toBe(1);
+      p.stopCheckpoints();
+      expect(jest.getTimerCount()).toBe(0);
+      p.startCheckpoints();
+      p.dispose();
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('skips a lifecycle save within 2 s unless something changed', async () => {
+      const { p, src, adapter } = setup(memoryAdapter());
+      const mem = adapter as MemoryAdapter;
+      await p.save('background');
+      await p.save('background');
+      expect(mem.setItem).toHaveBeenCalledTimes(1);
+
+      src.events = [...src.events, event(2)];
+      await p.save('background');
+      expect(mem.setItem).toHaveBeenCalledTimes(2);
+
+      await advance(2000);
+      await p.save('stop');
+      expect(mem.setItem).toHaveBeenCalledTimes(3);
+    });
+
+    it('never skips a manual or fatal save', async () => {
+      const { p, adapter } = setup(memoryAdapter());
+      const mem = adapter as MemoryAdapter;
+      await p.save('manual');
+      await p.save('manual');
+      await p.save('fatal');
+      expect(mem.setItem).toHaveBeenCalledTimes(3);
+    });
+
+    it('writes again after remove(), even though nothing changed', async () => {
+      const { p, adapter } = setup(memoryAdapter());
+      const mem = adapter as MemoryAdapter;
+      await p.save('background');
+      await p.remove();
+      await p.save('background');
+      expect(mem.setItem).toHaveBeenCalledTimes(2);
     });
   });
 

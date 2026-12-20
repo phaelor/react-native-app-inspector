@@ -66,7 +66,8 @@ export interface AppInspectorConfig {
    * Optional key/value store (e.g. AsyncStorage) used to persist the last
    * session so it survives a crash/relaunch. When set, the previous session is
    * loaded on `start()`; the current one is saved when the app leaves the
-   * foreground, on a fatal error and on `stop()`. Read it back via
+   * foreground, on a fatal error, on `stop()` and about every 30 s while it
+   * changes. Read it back via
    * {@link AppInspector.getPreviousSession}.
    */
   storage?: PersistenceAdapter;
