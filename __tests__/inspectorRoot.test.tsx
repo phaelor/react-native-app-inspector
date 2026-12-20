@@ -1,5 +1,6 @@
 import { act, fireEvent, render } from '@testing-library/react-native';
-import { Text } from 'react-native';
+import { AppState, Text } from 'react-native';
+import type { AppStateStatus } from 'react-native';
 import { InspectorRoot } from '../src/ui';
 import { AppInspector } from '../src/core';
 import type { NavigationStateLike } from '../src/modules/navigation';
@@ -89,6 +90,83 @@ describe('<InspectorRoot />', () => {
     expect(AppInspector.getConfig().maxEntries).toBe(99);
     expect(AppInspector.getConfig().modules.actions).toBe(false);
     configure.mockRestore();
+  });
+
+  describe('AppState', () => {
+    function captureAppState(currentState: AppStateStatus) {
+      let listener: ((state: AppStateStatus) => void) | undefined;
+      const remove = jest.fn();
+      jest.spyOn(AppState, 'addEventListener').mockImplementation((_, cb) => {
+        listener = cb;
+        return { remove };
+      });
+      Object.defineProperty(AppState, 'currentState', {
+        value: currentState,
+        configurable: true,
+      });
+      return {
+        remove,
+        emit: (state: AppStateStatus) => listener?.(state),
+      };
+    }
+
+    const originalCurrentState = Object.getOwnPropertyDescriptor(
+      AppState,
+      'currentState',
+    );
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+      if (originalCurrentState) {
+        Object.defineProperty(AppState, 'currentState', originalCurrentState);
+      }
+    });
+
+    it('forwards every state change and stops listening on unmount', () => {
+      const notify = jest.spyOn(AppInspector, 'notifyAppState');
+      const { emit, remove } = captureAppState('active');
+      const { unmount } = render(
+        <InspectorRoot>
+          <Text>app</Text>
+        </InspectorRoot>,
+      );
+      expect(notify).not.toHaveBeenCalled();
+      emit('inactive');
+      emit('background');
+      emit('active');
+      expect(notify.mock.calls).toEqual([
+        ['inactive'],
+        ['background'],
+        ['active'],
+      ]);
+      unmount();
+      expect(remove).toHaveBeenCalledTimes(1);
+    });
+
+    it('pauses at mount when the app was launched in the background', () => {
+      const notify = jest.spyOn(AppInspector, 'notifyAppState');
+      captureAppState('background');
+      render(
+        <InspectorRoot>
+          <Text>app</Text>
+        </InspectorRoot>,
+      );
+      expect(notify.mock.calls).toEqual([['background']]);
+    });
+
+    it.each<AppStateStatus>(['inactive', 'unknown', 'active'])(
+      'does not pause at mount for %s',
+      (state) => {
+        const notify = jest.spyOn(AppInspector, 'notifyAppState');
+        captureAppState(state);
+        render(
+          <InspectorRoot>
+            <Text>app</Text>
+          </InspectorRoot>,
+        );
+        expect(notify).not.toHaveBeenCalled();
+      },
+    );
   });
 
   it('opens the panel from a badge tap and closes it again', () => {

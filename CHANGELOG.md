@@ -8,6 +8,12 @@
   closed a one-second sample was dropped, so the gap between it and the next
   frame was never counted: a 300 ms stall right after a boundary showed as
   50 FPS with no jank, and a stall of a full second as FPS 0.
+- **No false "Frozen frame" or FPS spike when the app returns from the
+  background.** On iOS the JS frame loop kept spinning, thousands of times
+  a second, once the app was no longer active (home screen, Control Center,
+  app switcher). That poisoned the average FPS and, on return, reported the
+  whole time away as a frozen frame. The loop now pauses until the app is
+  active again.
 
 ## 0.3.1 — 2026-11-26
 

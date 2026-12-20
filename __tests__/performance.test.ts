@@ -152,3 +152,123 @@ describe('PerformanceMonitor sample boundaries', () => {
     });
   });
 });
+
+describe('PerformanceMonitor pause and resume', () => {
+  function pausable() {
+    let cb: FrameCb | null = null;
+    let nextHandle = 0;
+    const samples: ReturnType<PerformanceMonitor['getSamples']>[number][] = [];
+    const cancelFrame = jest.fn((handle: number) => {
+      if (handle === nextHandle) {
+        cb = null;
+      }
+    });
+    const onFreeze = jest.fn();
+    const monitor = new PerformanceMonitor({
+      scheduleFrame: (fn) => {
+        cb = fn;
+        nextHandle += 1;
+        return nextHandle;
+      },
+      cancelFrame,
+      now: () => 0,
+      onFreeze,
+      onSample: (s) => samples.push(s),
+    });
+    return {
+      monitor,
+      samples,
+      cancelFrame,
+      onFreeze,
+      frame: (ts: number) => cb!(ts),
+      pending: () => cb !== null,
+    };
+  }
+
+  it('cancels the pending frame and schedules nothing while paused', () => {
+    const { monitor, cancelFrame, pending, frame } = pausable();
+    monitor.start();
+    frame(0);
+    expect(pending()).toBe(true);
+    monitor.pause();
+    expect(cancelFrame).toHaveBeenCalledTimes(1);
+    expect(pending()).toBe(false);
+  });
+
+  it('emits no sample and no freeze for the time spent paused', () => {
+    const { monitor, samples, onFreeze, frame } = pausable();
+    monitor.start();
+    for (let ts = 0; ts <= 500; ts += 20) {
+      frame(ts);
+    }
+    monitor.pause();
+    monitor.resume();
+    frame(30_500);
+    for (let ts = 30_520; ts <= 31_500; ts += 20) {
+      frame(ts);
+    }
+    expect(onFreeze).not.toHaveBeenCalled();
+    expect(samples).toHaveLength(1);
+    expect(samples[0]).toMatchObject({
+      jsFps: 50,
+      jankyFrames: 0,
+      longestFrameMs: 20,
+    });
+  });
+
+  it('still reports a real stall after resuming', () => {
+    const { monitor, onFreeze, frame } = pausable();
+    monitor.start();
+    frame(0);
+    monitor.pause();
+    monitor.resume();
+    frame(10_000);
+    frame(10_900);
+    expect(onFreeze.mock.calls).toEqual([[900]]);
+  });
+
+  it('keeps resetFrameGap behaviour when it was never paused', () => {
+    const { monitor, onFreeze, cancelFrame, frame } = pausable();
+    monitor.start();
+    frame(0);
+    monitor.resume();
+    frame(5000);
+    frame(5016);
+    expect(onFreeze).not.toHaveBeenCalled();
+    expect(cancelFrame).not.toHaveBeenCalled();
+  });
+
+  it('ignores pause when the loop is not running', () => {
+    const { monitor, cancelFrame, pending } = pausable();
+    monitor.pause();
+    monitor.resume();
+    expect(cancelFrame).not.toHaveBeenCalled();
+    expect(pending()).toBe(false);
+  });
+
+  it('does not restart a monitor that was stopped while paused', () => {
+    const { monitor, pending } = pausable();
+    monitor.start();
+    monitor.pause();
+    monitor.stop();
+    monitor.resume();
+    expect(pending()).toBe(false);
+    expect(monitor.isRunning()).toBe(false);
+  });
+
+  it('handles repeated pause and resume', () => {
+    const { monitor, cancelFrame, pending } = pausable();
+    monitor.start();
+    monitor.pause();
+    monitor.pause();
+    expect(cancelFrame).toHaveBeenCalledTimes(1);
+    monitor.resume();
+    monitor.resume();
+    expect(pending()).toBe(true);
+    expect(monitor.isRunning()).toBe(true);
+    monitor.pause();
+    monitor.resume();
+    expect(cancelFrame).toHaveBeenCalledTimes(2);
+    expect(pending()).toBe(true);
+  });
+});

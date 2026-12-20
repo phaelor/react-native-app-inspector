@@ -105,10 +105,13 @@ export function InspectorRoot({
       return undefined;
     }
     const sub = AppState.addEventListener('change', (state) => {
-      if (state === 'active') {
-        AppInspector.notifyAppActive();
-      }
+      AppInspector.notifyAppState(state);
     });
+    // Launched into the background (silent push, background fetch). 'inactive'
+    // is skipped: a normal iOS launch passes through it.
+    if (AppState.currentState === 'background') {
+      AppInspector.notifyAppState('background');
+    }
     return () => sub.remove();
   }, [enabled]);
 

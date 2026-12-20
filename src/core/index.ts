@@ -388,7 +388,16 @@ class AppInspectorController {
    * this via AppState.
    */
   notifyAppActive(): void {
-    this.perf?.resetFrameGap();
+    this.perf?.resume();
+  }
+
+  /** @internal Forwarded by `InspectorRoot` for every AppState change. */
+  notifyAppState(state: string): void {
+    if (state === 'active') {
+      this.notifyAppActive();
+    } else {
+      this.perf?.pause();
+    }
   }
 
   /** Stop all capture modules. Retains captured data (use {@link clear}). */

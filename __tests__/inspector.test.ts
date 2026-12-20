@@ -40,6 +40,58 @@ describe('AppInspector controller', () => {
     expect(AppInspector.isRunning()).toBe(false);
   });
 
+  describe('notifyAppState', () => {
+    afterEach(() => {
+      AppInspector.stop();
+      jest.restoreAllMocks();
+    });
+
+    it('pauses the frame loop for every state but active', () => {
+      const pause = jest.spyOn(PerformanceMonitor.prototype, 'pause');
+      const resume = jest.spyOn(PerformanceMonitor.prototype, 'resume');
+      AppInspector.start();
+      AppInspector.notifyAppState('inactive');
+      AppInspector.notifyAppState('background');
+      AppInspector.notifyAppState('unknown');
+      expect(pause).toHaveBeenCalledTimes(3);
+      expect(resume).not.toHaveBeenCalled();
+      AppInspector.notifyAppState('active');
+      expect(resume).toHaveBeenCalledTimes(1);
+      expect(pause).toHaveBeenCalledTimes(3);
+    });
+
+    it('treats notifyAppActive() as a resume', () => {
+      const resume = jest.spyOn(PerformanceMonitor.prototype, 'resume');
+      AppInspector.start();
+      AppInspector.notifyAppActive();
+      expect(resume).toHaveBeenCalledTimes(1);
+    });
+
+    it('does nothing before start() or after stop()', () => {
+      const pause = jest.spyOn(PerformanceMonitor.prototype, 'pause');
+      const resume = jest.spyOn(PerformanceMonitor.prototype, 'resume');
+      AppInspector.notifyAppState('background');
+      AppInspector.notifyAppState('active');
+      AppInspector.start();
+      AppInspector.stop();
+      AppInspector.notifyAppState('background');
+      AppInspector.notifyAppState('active');
+      expect(pause).not.toHaveBeenCalled();
+      expect(resume).not.toHaveBeenCalled();
+    });
+
+    it('does nothing when the performance module is off', () => {
+      const pause = jest.spyOn(PerformanceMonitor.prototype, 'pause');
+      const resume = jest.spyOn(PerformanceMonitor.prototype, 'resume');
+      AppInspector.configure({ modules: { performance: false } });
+      AppInspector.start();
+      AppInspector.notifyAppState('background');
+      AppInspector.notifyAppState('active');
+      expect(pause).not.toHaveBeenCalled();
+      expect(resume).not.toHaveBeenCalled();
+    });
+  });
+
   it('merges module flags over the defaults', () => {
     AppInspector.configure({ modules: { network: false } });
     const { modules } = AppInspector.getConfig();
