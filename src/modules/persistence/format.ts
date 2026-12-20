@@ -538,13 +538,16 @@ export function parseSession(raw: string): ParsedSession | null {
   return parsed;
 }
 
-/** The public shape: a 0.3.x save keeps exactly its old fields. */
+/**
+ * The public shape: a 0.3.x save keeps exactly its old fields. The lists are
+ * copies, so a host that sorts them cannot disturb the replay's indexes.
+ */
 export function toPersistedSession(parsed: ParsedSession): PersistedSession {
   const base: PersistedSession = {
     savedAt: parsed.savedAt,
     session: parsed.session,
     startedAt: parsed.startedAt,
-    events: parsed.events,
+    events: parsed.events.slice(),
   };
   if (parsed.version < 2) {
     return base;
@@ -553,9 +556,9 @@ export function toPersistedSession(parsed: ParsedSession): PersistedSession {
     ...base,
     version: parsed.version,
     reason: parsed.reason,
-    performance: parsed.performance,
-    network: parsed.network,
-    screens: parsed.screens,
+    performance: parsed.performance?.slice(),
+    network: parsed.network?.slice(),
+    screens: parsed.screens?.slice(),
     device: parsed.device,
     startup: parsed.startup,
   };

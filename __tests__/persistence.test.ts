@@ -136,7 +136,9 @@ describe('session persistence through the controller', () => {
     expect(parsed?.network).toEqual([]);
     expect(parsed?.performance).toBeUndefined();
     expect(AppInspector.getPreviousParsedSession()).toBe(parsed);
-    expect(AppInspector.getPreviousSession()?.events).toBe(parsed?.events);
+    const publicEvents = AppInspector.getPreviousSession()?.events;
+    expect(publicEvents).toEqual(parsed?.events);
+    expect(publicEvents).not.toBe(parsed?.events);
   });
 
   it('is a no-op without a storage adapter', async () => {
