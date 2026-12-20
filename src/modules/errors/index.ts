@@ -1,4 +1,5 @@
 import type { TimelineSeverity } from '../../core/types';
+import { redactText, redactValue, truncate } from '../network/redact';
 
 /** A captured error / console event. */
 export interface ErrorEntry {
@@ -21,15 +22,29 @@ interface ErrorUtilsLike {
 
 type ConsoleMethod = (...args: unknown[]) => void;
 
+/** What lands on the timeline (and on disk) of one message. */
+const MAX_MESSAGE_CHARS = 2000;
+/** Bounds the scrub itself: nothing past this could survive the cap anyway. */
+const MAX_SCRUBBED_INPUT_CHARS = 20_000;
+
+function scrubMessage(text: string): string {
+  return truncate(
+    redactText(text.slice(0, MAX_SCRUBBED_INPUT_CHARS)),
+    MAX_MESSAGE_CHARS,
+  );
+}
+
 function stringify(args: unknown[]): string {
-  return args
-    .map((a) => {
-      if (a instanceof Error) {
-        return a.message;
-      }
-      return typeof a === 'object' ? safeJson(a) : String(a);
-    })
-    .join(' ');
+  return scrubMessage(
+    args
+      .map((a) => {
+        if (a instanceof Error) {
+          return a.message;
+        }
+        return typeof a === 'object' ? safeJson(redactValue(a)) : String(a);
+      })
+      .join(' '),
+  );
 }
 
 function safeJson(value: unknown): string {
@@ -96,7 +111,7 @@ export class ErrorTracker {
     errorUtils.setGlobalHandler((error: unknown, isFatal?: boolean) => {
       const message = error instanceof Error ? error.message : String(error);
       this.onEntry({
-        message,
+        message: scrubMessage(message),
         severity: 'error',
         source: 'uncaught',
         fatal: isFatal,

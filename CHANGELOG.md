@@ -19,6 +19,13 @@
   away. It now counts only while the app is active and starts a fresh
   window on return, on iOS and Android. A real UI-thread hang while the app
   is active still shows as a low reading. Rebuild the app to pick this up.
+- **Console messages, errors and URLs are scrubbed of tokens, credentials
+  and fragments.** `console.error` / `console.warn` text, thrown error
+  messages and URLs went onto the timeline and into the saved session as
+  they were, so `Bearer …` text, a JWT, `password=…`, `user:pass@host` or
+  `#access_token=…` leaked. They are now redacted, and a message is cut to
+  2,000 characters. Free text can only be scrubbed on a best-effort basis:
+  a secret in plain prose is not caught.
 
 ## 0.3.1 — 2026-11-26
 

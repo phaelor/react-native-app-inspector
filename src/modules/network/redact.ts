@@ -158,19 +158,9 @@ function safeDecode(text: string): string {
   }
 }
 
-export function redactUrl(url: string): string {
-  const queryStart = url.indexOf('?');
-  if (queryStart === -1) {
-    return url;
-  }
-  const base = url.slice(0, queryStart);
-  // Split the fragment off so it is never treated as part of a value.
-  const rest = url.slice(queryStart + 1);
-  const hashStart = rest.indexOf('#');
-  const query = hashStart === -1 ? rest : rest.slice(0, hashStart);
-  const fragment = hashStart === -1 ? '' : rest.slice(hashStart);
-
-  const redacted = query
+/** `a=1&token=x` with the values of secret names replaced. */
+function redactPairs(params: string): string {
+  return params
     .split('&')
     .map((pair) => {
       const eq = pair.indexOf('=');
@@ -181,8 +171,105 @@ export function redactUrl(url: string): string {
       return isSecretQueryKey(safeDecode(name)) ? `${name}=${REDACTED}` : pair;
     })
     .join('&');
+}
 
-  return `${base}?${redacted}${fragment}`;
+/**
+ * OAuth implicit flows put tokens in the fragment (`#access_token=…`) and
+ * hash routers in a query behind it (`#/cb?token=…`).
+ */
+function redactFragment(fragment: string): string {
+  const queryStart = fragment.indexOf('?');
+  return queryStart === -1
+    ? redactPairs(fragment)
+    : `${fragment.slice(0, queryStart)}?${redactPairs(fragment.slice(queryStart + 1))}`;
+}
+
+// The authority ends at the first `/`, `?` or `#`, so an `@` in a query or a
+// path (`?email=a@b.com`) is never mistaken for userinfo.
+const USERINFO = /^([a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/i;
+
+export function redactUrl(url: string): string {
+  const clean = url.replace(
+    USERINFO,
+    (_match, scheme: string) => `${scheme}${REDACTED}@`,
+  );
+  const hashStart = clean.indexOf('#');
+  const beforeHash = hashStart === -1 ? clean : clean.slice(0, hashStart);
+  const queryStart = beforeHash.indexOf('?');
+  const target =
+    queryStart === -1
+      ? beforeHash
+      : `${beforeHash.slice(0, queryStart)}?${redactPairs(beforeHash.slice(queryStart + 1))}`;
+  return hashStart === -1
+    ? target
+    : `${target}#${redactFragment(clean.slice(hashStart + 1))}`;
+}
+
+const UUID_SEGMENT =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const HEX_SEGMENT = /^[0-9a-f]{16,}$/i;
+// Without an upper-case letter, digit or `+=_` a 24+ character run is a slug.
+const BASE64ISH_SEGMENT = /^(?=.*[A-Z0-9+=_])[A-Za-z0-9+=_-]{24,}$/;
+const LONG_DIGIT_SEGMENT = /^(?=.*\d)[A-Za-z0-9_-]{20,}$/;
+
+function isOpaqueSegment(segment: string): boolean {
+  return (
+    UUID_SEGMENT.test(segment) ||
+    HEX_SEGMENT.test(segment) ||
+    BASE64ISH_SEGMENT.test(segment) ||
+    LONG_DIGIT_SEGMENT.test(segment)
+  );
+}
+
+/**
+ * {@link redactUrl} plus path segments that look like an opaque token (UUID,
+ * hex, base64, long id with digits) replaced by `:id`. For data written to
+ * disk, where a reset or magic-link token in the path has no business living.
+ * The live Network tab keeps the real short ids.
+ */
+export function scrubPersistedUrl(url: string): string {
+  const redacted = redactUrl(url);
+  const origin = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i.exec(redacted)?.[0] ?? '';
+  const rest = redacted.slice(origin.length);
+  const pathEnd = rest.search(/[?#]/);
+  const path = pathEnd === -1 ? rest : rest.slice(0, pathEnd);
+  const tail = pathEnd === -1 ? '' : rest.slice(pathEnd);
+  const scrubbed = path
+    .split('/')
+    .map((segment) => (isOpaqueSegment(segment) ? ':id' : segment))
+    .join('/');
+  return `${origin}${scrubbed}${tail}`;
+}
+
+// Bounded scheme and whitespace keep every pattern linear on hostile input.
+const URL_IN_TEXT = /[a-z][a-z0-9+.-]{0,15}:\/\/[^\s"'<>`]+/gi;
+const BEARER_OR_BASIC =
+  /\b(?:([Bb]earer)\s{1,8}[A-Za-z0-9._~+/=-]{8,}|(Basic)\s{1,8}[A-Za-z0-9+/]{8,}={0,2})/g;
+const JWT = /\beyJ[\w-]{5,}\.[\w-]{5,}\.[\w-]*/g;
+const KEY_VALUE = /([\w.-]{1,64})=([^\s&"',;]+)/g;
+const JSON_PAIR = /"([\w.-]{1,64})"\s*:\s*"([^"]*)"/g;
+
+/**
+ * Best-effort scrub of free text (console messages, error messages): URLs go
+ * through {@link redactUrl}, `Bearer` / `Basic` credentials, JWTs and the
+ * values of secret `key=value` and `"key":"value"` pairs are replaced. Text
+ * has no structure to classify, so a secret in plain prose is not caught.
+ */
+export function redactText(text: string): string {
+  return text
+    .replace(URL_IN_TEXT, (url) => redactUrl(url))
+    .replace(
+      BEARER_OR_BASIC,
+      (_match, bearer?: string, basic?: string) =>
+        `${bearer ?? basic} ${REDACTED}`,
+    )
+    .replace(JWT, REDACTED)
+    .replace(KEY_VALUE, (match, key: string) =>
+      isSecretKey(key) ? `${key}=${REDACTED}` : match,
+    )
+    .replace(JSON_PAIR, (match, key: string) =>
+      isSecretKey(key) ? `"${key}":"${REDACTED}"` : match,
+    );
 }
 
 export function truncate(text: string, maxBytes: number): string {
