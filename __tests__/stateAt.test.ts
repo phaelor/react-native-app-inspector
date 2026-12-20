@@ -655,6 +655,21 @@ describe('sessionSource', () => {
       ).toEqual({ at: 1100, message: 'first fatal' });
     });
 
+    it('is none when the fatal event has no usable stamp', () => {
+      const store = new InspectorStore();
+      store.setTimeline([
+        ev('boom', Number.NaN, {
+          type: 'error',
+          severity: 'error',
+          data: { fatal: true },
+        }),
+      ]);
+      expect(
+        replaySourceFromState(store.getState(), 900, 2000, ALL_MODULES)
+          .descriptor.crash,
+      ).toBeNull();
+    });
+
     it('is the moment the event joins the timeline after a clock step', () => {
       const stepped = [
         ev('a', 10_000),
@@ -800,6 +815,28 @@ describe('replayMarks', () => {
     expect(marks.crashes).toEqual([300]);
     expect(marks.screens).toEqual([100]);
     expect(marks.steps).toEqual([100, 200, 250, 300, 320, 1000]);
+  });
+
+  it('leaves out a track whose stamps are all unusable', () => {
+    const marks = replayMarks(
+      data({
+        timeline: [
+          ev('a', Number.NaN, { type: 'navigation', severity: 'error' }),
+          ev('b', Number.NaN, {
+            type: 'error',
+            severity: 'error',
+            data: { fatal: true },
+          }),
+        ],
+        performance: [sm(Number.NaN)],
+      }),
+    );
+    expect(marks).toEqual({
+      problems: [],
+      crashes: [],
+      screens: [],
+      steps: [],
+    });
   });
 
   it('is empty for an empty source', () => {

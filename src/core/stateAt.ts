@@ -274,11 +274,16 @@ function findCrash(events: readonly TimelineEvent[]) {
   const i = events.findIndex(isFatal);
   const fatal = events[i];
   const at = indexOf(TRACKS.timeline, events).keys[i];
-  return fatal && at !== undefined ? { at, message: fatal.label } : null;
+  // An event with no usable stamp has no moment to seek to.
+  return fatal && at !== undefined && Number.isFinite(at)
+    ? { at, message: fatal.label }
+    : null;
 }
 
 function mergeSorted(lists: ReadonlyArray<readonly number[]>): number[] {
-  return Array.from(new Set(lists.flat())).sort((a, b) => a - b);
+  return Array.from(new Set(lists.flat().filter(Number.isFinite))).sort(
+    (a, b) => a - b,
+  );
 }
 
 /**
@@ -296,6 +301,10 @@ export function replayMarks(data: TrackData): ReplayMarks {
   };
   data.timeline.forEach((event, i) => {
     const key = keys[i] as number;
+    // Only a list with no finite stamp at all leaves a key unusable.
+    if (!Number.isFinite(key)) {
+      return;
+    }
     if (event.severity === 'error') {
       marks.problems.push(key);
     }

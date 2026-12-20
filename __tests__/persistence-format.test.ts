@@ -571,6 +571,29 @@ describe('parseSession', () => {
     expect(parsed && toPersistedSession(parsed)).toEqual(v1);
   });
 
+  it('hands out copies of the lists it keeps', () => {
+    const parsed = roundTrip(input());
+    if (!parsed) {
+      throw new Error('session did not parse');
+    }
+    const publicShape = toPersistedSession(parsed);
+    for (const key of [
+      'events',
+      'network',
+      'performance',
+      'screens',
+    ] as const) {
+      expect(publicShape[key]).toEqual(parsed[key]);
+      expect(publicShape[key]).not.toBe(parsed[key]);
+    }
+    publicShape.network?.pop();
+    publicShape.performance?.pop();
+    publicShape.screens?.pop();
+    expect(parsed.network).toHaveLength(1);
+    expect(parsed.performance).toHaveLength(1);
+    expect(parsed.screens).toHaveLength(1);
+  });
+
   it('exposes the new fields on a version 2 save', () => {
     const parsed = roundTrip(input());
     const publicShape = parsed && toPersistedSession(parsed);
