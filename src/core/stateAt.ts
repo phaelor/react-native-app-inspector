@@ -7,6 +7,7 @@ import {
   type TrackKey,
 } from './tracks';
 import type {
+  ModuleFlags,
   NetworkLogEntry,
   PerformanceSample,
   TimelineEvent,
@@ -73,8 +74,12 @@ interface Index {
 }
 
 const NO_IDS: ReadonlySet<string> = new Set<string>();
+// One empty list for a track a source does not have, so repeated calls return
+// the same array.
+const NO_ENTRIES: readonly unknown[] = Object.freeze([]);
 // Buffers replace their arrays and never mutate them, so an array identifies
-// its index.
+// its index. The length check only guards against a push; a source that
+// reorders its array in place would keep a stale index.
 const indexes = new WeakMap<readonly unknown[], Index>();
 
 function indexOf(track: Track<unknown>, entries: readonly unknown[]): Index {
@@ -82,12 +87,23 @@ function indexOf(track: Track<unknown>, entries: readonly unknown[]): Index {
   if (known && known.keys.length === entries.length) {
     return known;
   }
-  // A backward wall-clock step must not reorder what was recorded.
+  // A backward wall-clock step must not reorder what was recorded. A
+  // non-finite end (a NaN stamp, an overflowing span) would pin every later key,
+  // so it joins at the key before it.
   const keys: number[] = [];
   let previous = -Infinity;
   for (const entry of entries) {
-    previous = Math.max(track.end(entry), previous);
+    const end = track.end(entry);
+    if (Number.isFinite(end)) {
+      previous = Math.max(end, previous);
+    }
     keys.push(previous);
+  }
+  const firstFinite = keys.find(Number.isFinite);
+  if (firstFinite !== undefined) {
+    for (let i = 0; keys[i] === -Infinity; i++) {
+      keys[i] = firstFinite;
+    }
   }
   const built: Index = { keys, slice: null, gaps: null, pending: null };
   indexes.set(entries, built);
@@ -111,7 +127,7 @@ function countUpTo(keys: readonly number[], t: number): number {
 
 function entriesOf(data: TrackData, track: Track<unknown>) {
   const entries: readonly unknown[] | undefined = data[track.key];
-  return entries ?? [];
+  return entries ?? NO_ENTRIES;
 }
 
 function sameIds(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
@@ -220,12 +236,12 @@ export function sessionBounds(data: TrackData): SessionBounds | null {
     const { keys } = indexOf(track, entries);
     const first = keys[0];
     const last = keys[keys.length - 1];
-    if (first === undefined || last === undefined) {
+    if (!Number.isFinite(first) || !Number.isFinite(last)) {
       continue;
     }
-    perTrack[track.key] = [first, last];
-    start = Math.min(start, first);
-    end = Math.max(end, last);
+    perTrack[track.key] = [first as number, last as number];
+    start = Math.min(start, first as number);
+    end = Math.max(end, last as number);
   }
   if (start === Infinity) {
     return null;
@@ -249,11 +265,16 @@ function perfGaps(samples: readonly PerformanceSample[]) {
   return index.gaps.map((gap): [number, number] => [gap[0], gap[1]]);
 }
 
+function isFatal(event: TimelineEvent): boolean {
+  return event.type === 'error' && event.data?.fatal === true;
+}
+
+// `at` is the moment the event joins the timeline, so seeking to it shows it.
 function findCrash(events: readonly TimelineEvent[]) {
-  const fatal = events.find(
-    (event) => event.type === 'error' && event.data?.fatal === true,
-  );
-  return fatal ? { at: fatal.timestamp, message: fatal.label } : null;
+  const i = events.findIndex(isFatal);
+  const fatal = events[i];
+  const at = indexOf(TRACKS.timeline, events).keys[i];
+  return fatal && at !== undefined ? { at, message: fatal.label } : null;
 }
 
 function mergeSorted(lists: ReadonlyArray<readonly number[]>): number[] {
@@ -278,7 +299,7 @@ export function replayMarks(data: TrackData): ReplayMarks {
     if (event.severity === 'error') {
       marks.problems.push(key);
     }
-    if (event.type === 'error' && event.data?.fatal === true) {
+    if (isFatal(event)) {
       marks.crashes.push(key);
     }
     if (event.type === 'navigation') {
@@ -329,11 +350,17 @@ export function sessionSource(parsed: ParsedSession): ReplaySource {
   };
 }
 
-/** The live state, frozen at `pausedAt`. */
+/**
+ * The live state, frozen at `pausedAt`. `modules` are the flags the session is
+ * saved with: a module that is off is absent, as in a saved session.
+ */
 export function replaySourceFromState(
   state: Pick<InspectorState, TrackKey | 'device' | 'screens' | 'startup'>,
   startedAt: number,
   pausedAt: number,
+  modules: Required<
+    Pick<ModuleFlags, 'performance' | 'network' | 'slowScreens'>
+  >,
 ): ReplaySource {
   const data: TrackData = {
     timeline: state.timeline,
@@ -349,9 +376,9 @@ export function replaySourceFromState(
       crash: findCrash(state.timeline),
       present: {
         timeline: true,
-        performance: true,
-        network: true,
-        screens: true,
+        performance: modules.performance,
+        network: modules.network,
+        screens: modules.slowScreens,
         startup: true,
         device: state.device !== null,
       },

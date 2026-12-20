@@ -5,6 +5,7 @@ import {
   sessionSource,
   stateAt,
 } from '../src/core/stateAt';
+import { AppInspector } from '../src/core';
 import { InspectorStore } from '../src/core/store';
 import {
   TRACKS,
@@ -23,6 +24,8 @@ import {
   serializeSession,
 } from '../src/modules/persistence/format';
 import { Timeline } from '../src/modules/timeline';
+
+const ALL_MODULES = { performance: true, network: true, slowScreens: true };
 
 function ev(
   id: string,
@@ -196,10 +199,38 @@ describe('stateAt: network', () => {
       network: [rq('none', 100), rq('negative', 200, -50)],
     });
     expect(ids(stateAt(100, source).state.network)).toEqual(['none']);
+    // A negative duration must not move the completion before the start.
+    expect(ids(stateAt(199, source).state.network)).toEqual(['none']);
     expect(ids(stateAt(200, source).state.network)).toEqual([
       'none',
       'negative',
     ]);
+  });
+
+  it('is not pinned by a request whose stamp is not a number', () => {
+    const source = data({
+      network: [rq('a', 100, 10), rq('bad', NaN, 10), rq('c', 300, 10)],
+    });
+    expect(ids(stateAt(Infinity, source).state.network)).toEqual([
+      'a',
+      'bad',
+      'c',
+    ]);
+    expect(stateAt(Infinity, source).state.network).toBe(source.network);
+    expect(ids(stateAt(150, source).state.network)).toEqual(['a', 'bad']);
+    expect(sessionBounds(source)?.perTrack.network).toEqual([110, 310]);
+  });
+
+  it('keeps the bounds finite when the first request has no usable stamp', () => {
+    const source = data({
+      network: [rq('bad', NaN, 10), rq('big', 1e308, 1e308), rq('c', 300, 10)],
+    });
+    expect(sessionBounds(source)).toMatchObject({
+      start: 310,
+      end: 310,
+      perTrack: { network: [310, 310] },
+    });
+    expect(sessionBounds(data({ network: [rq('bad', NaN, 10)] }))).toBeNull();
   });
 
   it('shows overlapping requests as in flight until they finish', () => {
@@ -516,7 +547,12 @@ describe('sessionSource', () => {
     const store = new InspectorStore();
     store.setTimeline([ev('a', 1000)]);
     store.pushPerformance(sm(1100));
-    const { descriptor } = replaySourceFromState(store.getState(), 800, 1500);
+    const { descriptor } = replaySourceFromState(
+      store.getState(),
+      800,
+      1500,
+      ALL_MODULES,
+    );
     expect(descriptor).toMatchObject({
       origin: 'live',
       startedAt: 800,
@@ -525,7 +561,191 @@ describe('sessionSource', () => {
       crash: null,
     });
     expect(descriptor.savedAt).toBeUndefined();
-    expect(descriptor.present.device).toBe(false);
+    expect(descriptor.present).toEqual({
+      timeline: true,
+      performance: true,
+      network: true,
+      screens: true,
+      startup: true,
+      device: false,
+    });
+    store.setDevice({
+      os: 'ios',
+      osVersion: '17',
+      appVersion: '1',
+      buildNumber: '1',
+      deviceModel: 'x',
+      isEmulator: true,
+    });
+    expect(
+      replaySourceFromState(store.getState(), 800, 1500, ALL_MODULES).descriptor
+        .present.device,
+    ).toBe(true);
+  });
+
+  it('starts the axis at an entry older than the session start', () => {
+    const store = new InspectorStore();
+    store.setTimeline([ev('a', 500), ev('b', 1000)]);
+    const live = replaySourceFromState(
+      store.getState(),
+      800,
+      1500,
+      ALL_MODULES,
+    );
+    expect(live.descriptor.t0).toBe(500);
+  });
+
+  it('reports the screens, startup and device a session carried', () => {
+    const parsed = parseSession(
+      serializeSession(
+        {
+          ...input,
+          screens: [],
+          startup: { marks: [] },
+          device: {
+            os: 'ios',
+            osVersion: '17',
+            appVersion: '1',
+            buildNumber: '1',
+            deviceModel: 'x',
+            isEmulator: true,
+          },
+        },
+        meta,
+      ),
+    );
+    expect(parsed && sessionSource(parsed).descriptor.present).toEqual({
+      timeline: true,
+      performance: true,
+      network: true,
+      screens: true,
+      startup: true,
+      device: true,
+    });
+  });
+
+  describe('crash', () => {
+    const soft = ev('soft', 1000, { type: 'error', severity: 'error' });
+    const first = ev('f1', 1100, {
+      type: 'error',
+      severity: 'error',
+      label: 'first fatal',
+      data: { fatal: true },
+    });
+    const second = ev('f2', 1200, {
+      type: 'error',
+      severity: 'error',
+      label: 'second fatal',
+      data: { fatal: true },
+    });
+
+    it('is the first fatal error, not a soft one or a later fatal', () => {
+      const events = [soft, first, second];
+      const parsed = parseSession(serializeSession({ ...input, events }, meta));
+      expect(parsed && sessionSource(parsed).descriptor.crash).toEqual({
+        at: 1100,
+        message: 'first fatal',
+      });
+
+      const store = new InspectorStore();
+      store.setTimeline(events);
+      expect(
+        replaySourceFromState(store.getState(), 900, 2000, ALL_MODULES)
+          .descriptor.crash,
+      ).toEqual({ at: 1100, message: 'first fatal' });
+    });
+
+    it('is the moment the event joins the timeline after a clock step', () => {
+      const stepped = [
+        ev('a', 10_000),
+        ev('boom', 9000, {
+          type: 'error',
+          severity: 'error',
+          data: { fatal: true },
+        }),
+      ];
+      const parsed = parseSession(
+        serializeSession(
+          { ...input, events: stepped },
+          { ...meta, savedAt: 12_000 },
+        ),
+      );
+      if (!parsed) {
+        throw new Error('session did not parse');
+      }
+      const { data: replay, descriptor } = sessionSource(parsed);
+      expect(descriptor.crash?.at).toBe(replayMarks(replay).crashes[0]);
+      expect(
+        ids(stateAt(descriptor.crash?.at ?? 0, replay).state.timeline),
+      ).toEqual(['a', 'boom']);
+    });
+  });
+});
+
+describe('replay of the live controller', () => {
+  beforeEach(() => AppInspector.clear());
+  afterEach(() => {
+    AppInspector.stop();
+    AppInspector.configure();
+  });
+
+  it('marks a module that is off as absent on the live path, as saved', async () => {
+    const memory = new Map<string, string>();
+    AppInspector.configure({
+      storage: {
+        getItem: (k) => Promise.resolve(memory.get(k) ?? null),
+        setItem: (k, v) => {
+          memory.set(k, v);
+          return Promise.resolve();
+        },
+        removeItem: (k) => {
+          memory.delete(k);
+          return Promise.resolve();
+        },
+      },
+      modules: { network: false },
+    });
+    AppInspector.trackNavigation('Home');
+    await AppInspector.persist();
+    const modules = { performance: true, network: false, slowScreens: true };
+    const live = replaySourceFromState(
+      AppInspector.getState(),
+      0,
+      Date.now(),
+      modules,
+    );
+    const saved = parseSession([...memory.values()][0] as string);
+    if (!saved) {
+      throw new Error('session did not parse');
+    }
+    expect(live.descriptor.present.network).toBe(false);
+    expect(
+      replaySourceFromState(AppInspector.getState(), 0, Date.now(), {
+        performance: false,
+        network: true,
+        slowScreens: false,
+      }).descriptor.present,
+    ).toMatchObject({ performance: false, network: true, screens: false });
+    expect(live.descriptor.present).toEqual(
+      sessionSource(saved).descriptor.present,
+    );
+  });
+
+  it('keeps a manual request with no duration from hiding later ones', () => {
+    AppInspector.configure();
+    const url = 'https://api.example.com/x';
+    for (const durationMs of [10, undefined, 20, 30]) {
+      AppInspector.trackNetwork({
+        method: 'GET',
+        url,
+        durationMs: durationMs as number,
+      });
+    }
+    const { network } = AppInspector.getState();
+    expect(network).toHaveLength(4);
+    expect(network.every((n) => Number.isFinite(n.startedAt))).toBe(true);
+    const source = data({ network });
+    expect(stateAt(Infinity, source).state.network).toBe(network);
   });
 });
 
@@ -654,26 +874,51 @@ describe('the track registry', () => {
     }
     expect(Reflect.get(stateAt(200, data()).state, 'logs')).toBeUndefined();
   });
+
+  it('returns the same list for a track the source does not have', () => {
+    const list: Track<unknown>[] = [...TRACK_LIST];
+    const registry = TRACK_LIST as Track<unknown>[];
+    registry.push(logs as Track<unknown>);
+    try {
+      const source = data({ timeline: [ev('a', 10), ev('b', 20)] });
+      const first = Reflect.get(stateAt(10, source).state, 'logs');
+      expect(Reflect.get(stateAt(20, source).state, 'logs')).toBe(first);
+    } finally {
+      registry.splice(0, registry.length, ...list);
+    }
+  });
 });
 
 describe('purity', () => {
-  it('builds no Timeline and calls no host callback', () => {
-    const add = jest.spyOn(Timeline.prototype, 'add');
-    const parsed = parseSession(
-      serializeSession(
-        { session: 's', startedAt: 1, events: [ev('a', 5)] },
-        { savedAt: 10, reason: 'background' },
-      ),
-    );
-    if (!parsed) {
-      throw new Error('session did not parse');
-    }
-    const { data: replay } = sessionSource(parsed);
-    stateAt(5, replay);
-    sessionBounds(replay);
-    replayMarks(replay);
-    expect(add).not.toHaveBeenCalled();
-    add.mockRestore();
+  it('builds no Timeline while parsing a session and replaying it', () => {
+    jest.isolateModules(() => {
+      jest.doMock('../src/modules/timeline', () => ({
+        Timeline: class {
+          constructor() {
+            throw new Error('replay must not construct a Timeline');
+          }
+        },
+      }));
+      const format: typeof import('../src/modules/persistence/format') =
+        jest.requireActual('../src/modules/persistence/format');
+      const replay: typeof import('../src/core/stateAt') = jest.requireActual(
+        '../src/core/stateAt',
+      );
+      const parsed = format.parseSession(
+        format.serializeSession(
+          { session: 's', startedAt: 1, events: [ev('a', 5)] },
+          { savedAt: 10, reason: 'background' },
+        ),
+      );
+      if (!parsed) {
+        throw new Error('session did not parse');
+      }
+      const { data: source } = replay.sessionSource(parsed);
+      replay.stateAt(5, source);
+      replay.sessionBounds(source);
+      replay.replayMarks(source);
+      expect(source.timeline).toHaveLength(1);
+    });
   });
 
   it('imports neither the timeline module, React nor React Native', () => {

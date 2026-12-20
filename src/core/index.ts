@@ -596,13 +596,16 @@ class AppInspectorController {
 
   /** Record a completed network request (manual; auto-capture also uses this). */
   trackNetwork(input: NetworkEventInput): void {
+    const durationMs = Number.isFinite(input.durationMs)
+      ? Math.max(0, input.durationMs)
+      : 0;
     this.recordNetwork({
       id: uid('net'),
       method: input.method,
       url: redactUrl(input.url),
       status: input.status,
-      startedAt: Date.now() - input.durationMs,
-      durationMs: input.durationMs,
+      startedAt: Date.now() - durationMs,
+      durationMs,
     });
   }
 
