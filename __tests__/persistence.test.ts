@@ -123,11 +123,28 @@ describe('session persistence through the controller', () => {
     expect(AppInspector.getPreviousSession()).toBe(previous);
   });
 
+  it('hands the validated previous session to replay, once', async () => {
+    const adapter = memoryAdapter();
+    adapter.store.set(KEY, savedValue({ network: [] }));
+    AppInspector.configure({ storage: adapter });
+    AppInspector.start();
+    await flush();
+
+    const parsed = AppInspector.getPreviousParsedSession();
+    expect(parsed).toMatchObject({ version: 2, session: 'previous-run' });
+    expect(parsed?.events).toHaveLength(2);
+    expect(parsed?.network).toEqual([]);
+    expect(parsed?.performance).toBeUndefined();
+    expect(AppInspector.getPreviousParsedSession()).toBe(parsed);
+    expect(AppInspector.getPreviousSession()?.events).toBe(parsed?.events);
+  });
+
   it('is a no-op without a storage adapter', async () => {
     AppInspector.configure();
     await expect(AppInspector.persist()).resolves.toBeUndefined();
     expect(AppInspector.getPreviousSession()).toBeNull();
     expect(AppInspector.getPreviousSessionStatus()).toBe('off');
+    expect(AppInspector.getPreviousParsedSession()).toBeNull();
   });
 
   it('never replays the previous session into the timeline or a listener', async () => {

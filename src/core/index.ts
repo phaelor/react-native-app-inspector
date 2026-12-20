@@ -482,7 +482,7 @@ class AppInspectorController {
    * launches, not only after a crash: check `reason`.
    */
   getPreviousSession(): PersistedSession | null {
-    const parsed = this.persistence?.getPrevious() ?? null;
+    const parsed = this.getPreviousParsedSession();
     if (!parsed) {
       this.previousPublic = null;
       return null;
@@ -496,6 +496,11 @@ class AppInspectorController {
   /** @internal */
   getPreviousSessionStatus(): PreviousSessionStatus {
     return this.persistence?.getStatus() ?? 'off';
+  }
+
+  /** @internal The validated previous session, with its slices as saved. */
+  getPreviousParsedSession(): ParsedSession | null {
+    return this.persistence?.getPrevious() ?? null;
   }
 
   /** @internal Fires on every change of the previous-session status. */
