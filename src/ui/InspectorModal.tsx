@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import {
   AccessibilityInfo,
@@ -12,7 +12,12 @@ import {
   View,
 } from 'react-native';
 import { AppInspector } from '../core';
-import { shareLogs } from '../export/share';
+import { sessionSource } from '../core/stateAt';
+import { shareLogs, shareSession } from '../export/share';
+import type { PreviousSessionStatus } from '../modules/persistence';
+import { formatTime } from './replay/format';
+import { useReplay, type ReplayMode } from './replay/useReplay';
+import { usePreviousSession } from './usePreviousSession';
 import { useInspectorState } from './useInspectorState';
 import { useModalInsets } from './useModalInsets';
 import { markInspectorUiRender } from './uiRenderMark';
@@ -24,6 +29,8 @@ import { ScreensTab } from './panel/ScreensTab';
 import { StorageTab } from './panel/StorageTab';
 import { StartupTab } from './panel/StartupTab';
 import { StatusStrip } from './panel/StatusStrip';
+import { ReplayCard } from './panel/ReplayCard';
+import { ReplayNote } from './panel/ReplayNote';
 import { usePanelStyles } from './panel/styles';
 
 type Tab =
@@ -46,6 +53,34 @@ const TABS: Array<{ key: Tab; label: string }> = [
   { key: 'startup', label: 'Startup' },
   { key: 'settings', label: 'Settings' },
 ];
+
+/** How a tab reads while the panel replays a moment (Paused or Previous). */
+const TAB_REPLAY: Record<Tab, 'asOf' | 'session' | 'live'> = {
+  timeline: 'asOf',
+  network: 'asOf',
+  interactions: 'asOf',
+  performance: 'asOf',
+  screens: 'session',
+  storage: 'live',
+  startup: 'session',
+  settings: 'live',
+};
+
+function replayNote(tab: Tab, mode: ReplayMode): string | null {
+  if (mode === 'live' || tab === 'settings') {
+    return null;
+  }
+  if (TAB_REPLAY[tab] === 'live') {
+    return 'Live data: read from the device now, not from the selected moment.';
+  }
+  if (TAB_REPLAY[tab] === 'session') {
+    if (tab === 'startup') {
+      return mode === 'previous' ? 'Startup of the previous session.' : null;
+    }
+    return 'Totals for the whole session, not the selected moment.';
+  }
+  return null;
+}
 
 /** Tabs that render their own virtualized list (must not nest in ScrollView). */
 const LIST_TABS: ReadonlyArray<Tab> = [
@@ -91,20 +126,60 @@ function useReduceMotion(): boolean {
   return reduce;
 }
 
+interface PreviousRow {
+  label: string;
+  value: string;
+  crashed?: boolean;
+  onPress?: () => void;
+}
+
+function previousRowFor(
+  status: PreviousSessionStatus,
+  mode: ReplayMode,
+  saved: { crashed: boolean; at: number } | null,
+  open: () => void,
+): PreviousRow {
+  if (mode === 'previous') {
+    return { label: 'Previous session', value: 'Viewing' };
+  }
+  if (status === 'ready' && saved) {
+    return {
+      label: 'Open previous session',
+      value: `${saved.crashed ? 'Crashed' : 'Saved'} · ${formatTime(saved.at)}`,
+      crashed: saved.crashed,
+      onPress: open,
+    };
+  }
+  const value: Record<PreviousSessionStatus, string> = {
+    loading: 'Loading…',
+    none: 'None',
+    unreadable: 'Unreadable',
+    off: 'Off · no storage',
+    ready: 'None',
+  };
+  return { label: 'Previous session', value: value[status] };
+}
+
 function SettingsView({
-  paused,
+  mode,
   onTogglePause,
   onClear,
+  previousRow,
+  onShare,
   badgeVisible,
   onToggleBadge,
 }: {
-  paused: boolean;
+  mode: ReplayMode;
   onTogglePause: () => void;
   onClear: () => void;
+  previousRow: PreviousRow;
+  onShare: () => void;
   badgeVisible: boolean;
   onToggleBadge?: () => void;
 }): ReactElement {
   const { styles, theme } = usePanelStyles();
+  const replaying = mode !== 'live';
+  const previous = mode === 'previous';
   return (
     <View>
       <Text style={styles.sectionTitle}>Session</Text>
@@ -114,30 +189,62 @@ function SettingsView({
         style={styles.settingRow}
       >
         <Text style={styles.settingLabel}>
-          {paused ? 'Resume live updates' : 'Pause live updates'}
+          {replaying ? 'Resume live updates' : 'Pause live updates'}
         </Text>
-        <Text style={[styles.settingValue, paused && { color: theme.warn }]}>
-          {paused ? 'Paused' : 'Live'}
+        <Text style={styles.settingValue}>
+          {previous ? 'Previous session' : replaying ? 'Paused' : 'Live'}
         </Text>
       </TouchableOpacity>
       <TouchableOpacity
+        testID="inspector-previous-session-row"
         accessibilityRole="button"
-        accessibilityLabel="Share inspector session"
-        onPress={() => {
-          void shareLogs();
-        }}
+        accessibilityLabel={`${previousRow.label}, ${previousRow.value}`}
+        accessibilityState={{ disabled: !previousRow.onPress }}
+        disabled={!previousRow.onPress}
+        onPress={previousRow.onPress}
         style={styles.settingRow}
       >
-        <Text style={styles.settingLabel}>Share session</Text>
+        <Text style={styles.settingLabel}>{previousRow.label}</Text>
+        <Text
+          style={[
+            styles.settingValue,
+            previousRow.crashed && { color: theme.bad },
+          ]}
+        >
+          {previousRow.value}
+        </Text>
       </TouchableOpacity>
       <TouchableOpacity
         accessibilityRole="button"
+        accessibilityLabel={
+          previous ? 'Share previous session' : 'Share inspector session'
+        }
+        onPress={onShare}
+        style={styles.settingRow}
+      >
+        <Text style={styles.settingLabel}>
+          {previous ? 'Share previous session' : 'Share session'}
+        </Text>
+      </TouchableOpacity>
+      <TouchableOpacity
+        testID="inspector-clear-session"
+        accessibilityRole="button"
+        accessibilityState={{ disabled: previous }}
+        disabled={previous}
         onPress={onClear}
         style={styles.settingRow}
       >
-        <Text style={[styles.settingLabel, { color: theme.bad }]}>
+        <Text
+          style={[
+            styles.settingLabel,
+            { color: previous ? theme.muted : theme.bad },
+          ]}
+        >
           Clear session
         </Text>
+        {previous ? (
+          <Text style={styles.settingValue}>Live session only</Text>
+        ) : null}
       </TouchableOpacity>
 
       {onToggleBadge ? (
@@ -183,16 +290,45 @@ export function InspectorModal({
   const reduceMotion = useReduceMotion();
 
   const [tab, setTab] = useState<Tab>(initialTab);
-  const [paused, setPaused] = useState(false);
   const [search, setSearch] = useState('');
   const [detailId, setDetailId] = useState<string | null>(null);
 
-  // While paused, freeze the last live snapshot instead of tracking updates.
-  const frozen = useRef(live);
-  if (!paused) {
-    frozen.current = live;
-  }
-  const state = frozen.current;
+  // A search or a detail belongs to the session it was made in.
+  const previous = usePreviousSession();
+  const replay = useReplay(live, previous.session, () => {
+    setTab('timeline');
+    setSearch('');
+    setDetailId(null);
+  });
+  const { mode, state } = replay;
+  const saved = useMemo(() => {
+    if (!previous.session) {
+      return null;
+    }
+    const { descriptor } = sessionSource(previous.session);
+    return {
+      crashed: descriptor.crash !== null,
+      at: descriptor.crash?.at ?? descriptor.savedAt ?? descriptor.t1,
+    };
+  }, [previous.session]);
+
+  const lastMode = useRef(mode);
+  useEffect(() => {
+    if (lastMode.current === mode) {
+      return;
+    }
+    lastMode.current = mode;
+    // Missing in some jest environments, like the rest of the module.
+    if (typeof AccessibilityInfo?.announceForAccessibility === 'function') {
+      AccessibilityInfo.announceForAccessibility(
+        mode === 'live'
+          ? 'Live'
+          : mode === 'paused'
+            ? 'Paused'
+            : 'Previous session',
+      );
+    }
+  }, [mode]);
 
   const selectTab = (key: Tab): void => {
     setTab(key);
@@ -212,10 +348,34 @@ export function InspectorModal({
   // Resume on clear so the wipe is visible immediately, not after Resume.
   const handleClear = (): void => {
     AppInspector.clear();
-    setPaused(false);
+    replay.goLive();
+  };
+
+  const togglePause = (): void => {
+    if (mode === 'live') {
+      replay.pause();
+    } else {
+      replay.goLive();
+    }
+  };
+
+  const handleShare = (): void => {
+    if (mode === 'previous' && previous.session) {
+      void shareSession(previous.session);
+    } else {
+      void shareLogs();
+    }
   };
 
   const searchable = LIST_TABS.includes(tab) && detailId === null;
+  const note = replayNote(tab, mode);
+  const showBanner =
+    mode === 'live' &&
+    tab === 'timeline' &&
+    detailId === null &&
+    !replay.openedPrevious &&
+    previous.status === 'ready' &&
+    saved?.crashed === true;
   const tabCounts: Partial<Record<Tab, number>> = {
     timeline: state.timeline.filter((e) => e.severity === 'error').length,
     network: state.network.filter(isFailedRequest).length,
@@ -233,26 +393,67 @@ export function InspectorModal({
         onLayout={safeArea.onLayout}
       >
         <View style={styles.header}>
-          <Text style={styles.title}>Inspector</Text>
-          {paused ? (
-            <View style={styles.pausedChip}>
-              <Text style={styles.pausedChipText}>Paused</Text>
-            </View>
-          ) : null}
+          <View style={styles.headerLeft}>
+            <Text style={styles.title} numberOfLines={1}>
+              Inspector
+            </Text>
+            {mode !== 'live' ? (
+              <View testID="inspector-mode-caption" style={styles.modeCaption}>
+                <View style={styles.modeCaptionDot} />
+                <Text
+                  style={styles.modeCaptionText}
+                  maxFontSizeMultiplier={1.3}
+                >
+                  {mode === 'paused' ? 'Paused' : 'Previous session'}
+                </Text>
+              </View>
+            ) : null}
+          </View>
+          <TouchableOpacity
+            testID="inspector-pause-toggle"
+            accessibilityRole="button"
+            accessibilityLabel={
+              mode === 'live' ? 'Pause live updates' : 'Go live'
+            }
+            hitSlop={mode === 'live' ? undefined : { top: 6, bottom: 6 }}
+            onPress={togglePause}
+            style={mode === 'live' ? styles.headerBtn : styles.headerPrimaryBtn}
+          >
+            <Text
+              style={
+                mode === 'live'
+                  ? styles.headerBtnText
+                  : styles.headerPrimaryBtnText
+              }
+              maxFontSizeMultiplier={1.3}
+            >
+              {mode === 'live' ? 'Pause' : 'Go live'}
+            </Text>
+          </TouchableOpacity>
           <TouchableOpacity
             accessibilityRole="button"
             onPress={onClose}
             style={styles.headerBtn}
           >
-            <Text style={styles.headerBtnText}>Close</Text>
+            <Text style={styles.headerBtnText} maxFontSizeMultiplier={1.3}>
+              Close
+            </Text>
           </TouchableOpacity>
         </View>
 
-        <View style={styles.statusCard}>
-          <StatusStrip
-            latest={state.performance[state.performance.length - 1]}
+        {replay.replay ? (
+          <ReplayCard
+            key={mode}
+            replay={replay.replay}
+            onCommit={replay.setT}
           />
-        </View>
+        ) : (
+          <View style={styles.statusCard}>
+            <StatusStrip
+              latest={state.performance[state.performance.length - 1]}
+            />
+          </View>
+        )}
 
         <View style={styles.tabsRow}>
           <ScrollView horizontal showsHorizontalScrollIndicator={false}>
@@ -307,6 +508,32 @@ export function InspectorModal({
           </View>
         ) : null}
 
+        {showBanner ? (
+          <View style={styles.body}>
+            <TouchableOpacity
+              testID="inspector-crash-banner"
+              accessibilityRole="button"
+              accessibilityLabel={`Previous session crashed at ${formatTime(saved.at)}. Open it.`}
+              onPress={replay.openPrevious}
+              style={[styles.cause, styles.crashBanner]}
+            >
+              <View style={styles.causeIcon}>
+                <Text style={styles.causeIconText}>!</Text>
+              </View>
+              <Text style={styles.crashBannerText} maxFontSizeMultiplier={1.3}>
+                {`Previous session crashed at ${formatTime(saved.at)}.`}
+              </Text>
+              <Text style={styles.crashBannerAction}>Open</Text>
+            </TouchableOpacity>
+          </View>
+        ) : null}
+
+        {note && LIST_TABS.includes(tab) ? (
+          <View style={styles.body}>
+            <ReplayNote>{note}</ReplayNote>
+          </View>
+        ) : null}
+
         {/* List tabs own their scrolling (FlatList must not nest in a ScrollView). */}
         {tab === 'timeline' && (
           <TimelineTab
@@ -340,6 +567,7 @@ export function InspectorModal({
             contentContainerStyle={styles.bodyInner}
             keyboardShouldPersistTaps="handled"
           >
+            {note ? <ReplayNote>{note}</ReplayNote> : null}
             {tab === 'performance' && <PerformanceTab state={state} />}
             {tab === 'screens' && (
               <ScreensTab
@@ -351,9 +579,16 @@ export function InspectorModal({
             {tab === 'startup' && <StartupTab state={state} />}
             {tab === 'settings' && (
               <SettingsView
-                paused={paused}
-                onTogglePause={() => setPaused((p) => !p)}
+                mode={mode}
+                onTogglePause={togglePause}
                 onClear={handleClear}
+                previousRow={previousRowFor(
+                  previous.status,
+                  mode,
+                  saved,
+                  replay.openPrevious,
+                )}
+                onShare={handleShare}
                 badgeVisible={badgeVisible}
                 onToggleBadge={onToggleBadge}
               />

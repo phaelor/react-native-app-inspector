@@ -273,8 +273,10 @@ export function makePanelStyles(t: Theme) {
       color: t.text,
       fontSize: 24,
       fontWeight: '800',
-      flex: 1,
       letterSpacing: -0.4,
+    },
+    headerLeft: {
+      flex: 1,
     },
     headerBtn: {
       minWidth: 44,
@@ -297,20 +299,64 @@ export function makePanelStyles(t: Theme) {
       marginBottom: 10,
     },
 
-    // Paused indicator in the header
-    pausedChip: {
-      backgroundColor: t.surface,
-      borderRadius: 12,
-      paddingHorizontal: 10,
-      paddingVertical: 4,
-      marginRight: 6,
+    // Mode caption under the title while paused or viewing a saved session
+    modeCaption: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      marginTop: 2,
     },
-    pausedChipText: {
-      color: t.warn,
+    modeCaptionDot: {
+      width: 8,
+      height: 8,
+      borderRadius: 4,
+      marginRight: 6,
+      backgroundColor: t.warn,
+    },
+    modeCaptionText: {
+      color: t.text,
       fontSize: 11,
       fontWeight: '800',
       textTransform: 'uppercase',
       letterSpacing: 0.5,
+    },
+    headerPrimaryBtn: {
+      minHeight: 32,
+      paddingHorizontal: 12,
+      marginRight: 4,
+      borderRadius: 16,
+      backgroundColor: t.accent,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    headerPrimaryBtnText: {
+      color: t.accentText,
+      fontSize: 14,
+      fontWeight: '700',
+    },
+
+    // Banner offering the previous session after a crash
+    crashBanner: {
+      minHeight: 44,
+      alignItems: 'center',
+    },
+    crashBannerText: {
+      flex: 1,
+      color: t.text,
+      fontSize: 12,
+      lineHeight: 16,
+    },
+    crashBannerAction: {
+      color: t.text,
+      fontSize: 12,
+      fontWeight: '700',
+    },
+
+    // One-line note under the header about what a tab shows while replaying
+    replayNote: {
+      color: t.muted,
+      fontSize: 12,
+      lineHeight: 16,
+      paddingVertical: 8,
     },
 
     // Settings rows
