@@ -10,6 +10,8 @@ import type {
 } from '../../core/types';
 import {
   TRACKS,
+  TRACK_LIST,
+  entryEncoder,
   isFiniteNumber,
   isRecord,
   type Track,
@@ -101,6 +103,8 @@ const MARKS_CAP = 50;
 const MARK_MAX_CHARS = 160;
 const DEVICE_MAX_CHARS = 1024;
 const MAX_PROBLEMS = 20;
+const SHRUNK_PROBLEMS = 3;
+const SHRUNK_PROBLEM_LABEL = 160;
 // Room for the version, timestamps, reason, session id and the array brackets.
 const ENVELOPE_SLACK = 512;
 
@@ -268,6 +272,35 @@ function sanitizeDevice(raw: unknown): DeviceInfoSnapshot | null {
   };
 }
 
+function shrinkScreen(screen: ScreenProfile): ScreenProfile {
+  return {
+    ...screen,
+    render: { ...screen.render, worstId: screen.render.worstId?.slice(0, 128) },
+    network: {
+      ...screen.network,
+      worstUrl: screen.network.worstUrl?.slice(0, 128),
+    },
+    interactions: {
+      ...screen.interactions,
+      worstLabel: screen.interactions.worstLabel?.slice(0, 128),
+    },
+    problems: screen.problems.slice(0, SHRUNK_PROBLEMS).map((problem) => ({
+      ...problem,
+      label: problem.label.slice(0, SHRUNK_PROBLEM_LABEL),
+    })),
+  };
+}
+
+const encodeScreen = entryEncoder({
+  sanitize: sanitizeScreen,
+  maxEntryChars: SCREEN_MAX_CHARS,
+  shrink: shrinkScreen,
+});
+const encodeMark = entryEncoder({
+  sanitize: sanitizeMark,
+  maxEntryChars: MARK_MAX_CHARS,
+});
+
 /**
  * Entries that fail validation or serialisation are dropped one by one, so a
  * single bad entry (a BigInt, a throwing getter) never blocks the save.
@@ -275,10 +308,13 @@ function sanitizeDevice(raw: unknown): DeviceInfoSnapshot | null {
 function encodeEntries(
   entries: readonly unknown[],
   cap: number,
+  keep: 'first' | 'last',
   encode: (raw: unknown) => string | null,
 ): string[] {
   const out: string[] = [];
-  for (const raw of entries.slice(-cap)) {
+  for (const raw of keep === 'first'
+    ? entries.slice(0, cap)
+    : entries.slice(-cap)) {
     try {
       const piece = encode(raw);
       if (piece !== null) {
@@ -289,20 +325,6 @@ function encodeEntries(
     }
   }
   return out;
-}
-
-function encodeWith<T>(
-  sanitize: (raw: unknown) => T | null,
-  maxChars: number,
-): (raw: unknown) => string | null {
-  return (raw) => {
-    const entry = sanitize(raw);
-    if (entry === null) {
-      return null;
-    }
-    const piece = JSON.stringify(entry);
-    return piece.length > maxChars ? null : piece;
-  };
 }
 
 function size(pieces: readonly string[]): number {
@@ -358,23 +380,6 @@ function newest(pieces: readonly string[], allowance: number): string[] {
   return pieces.slice(from);
 }
 
-type Row =
-  Track<TimelineEvent> | Track<PerformanceSample> | Track<NetworkLogEntry>;
-
-function sliceOf(
-  input: SessionInput,
-  row: Row,
-): readonly unknown[] | undefined {
-  switch (row.field) {
-    case 'events':
-      return input.events;
-    case 'performance':
-      return input.performance;
-    case 'network':
-      return input.network;
-  }
-}
-
 /**
  * Build the value to store: version 2, at most {@link MAX_SAVED_CHARS}
  * characters, the newest entries kept. The string is assembled from
@@ -393,10 +398,12 @@ export function serializeSession(
     }
   }
   if (input.screens) {
+    // The profiles come worst first, so the cap drops the healthiest.
     const screens = encodeEntries(
       input.screens,
       SCREENS_CAP,
-      encodeWith(sanitizeScreen, SCREEN_MAX_CHARS),
+      'first',
+      encodeScreen,
     );
     fixed.push(`"screens":[${screens.join(',')}]`);
   }
@@ -404,7 +411,8 @@ export function serializeSession(
     const marks = encodeEntries(
       input.startup.marks,
       MARKS_CAP,
-      encodeWith(sanitizeMark, MARK_MAX_CHARS),
+      'last',
+      encodeMark,
     );
     const timings = JSON.stringify({
       startedAt: optionalNum(input.startup.startedAt),
@@ -415,12 +423,10 @@ export function serializeSession(
     );
   }
 
-  const rows: Row[] = [TRACKS.timeline, TRACKS.performance, TRACKS.network];
+  const rows = TRACK_LIST;
   const encoded = rows.map((row) => {
-    const entries = sliceOf(input, row);
-    return entries
-      ? encodeEntries(entries, row.cap, (raw) => row.encode(raw))
-      : null;
+    const entries = input[row.field];
+    return entries ? encodeEntries(entries, row.cap, 'last', row.encode) : null;
   });
 
   const fixedChars = fixed.reduce((sum, piece) => sum + piece.length + 1, 0);
@@ -477,7 +483,7 @@ function parseFixed<T>(
     return undefined;
   }
   const out: T[] = [];
-  for (const item of raw.slice(-cap)) {
+  for (const item of raw.slice(0, cap)) {
     const entry = sanitize(item);
     if (entry !== null) {
       out.push(entry);

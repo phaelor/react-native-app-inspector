@@ -37,21 +37,45 @@ export interface Track<T> extends TrackSpec<T> {
   encode(raw: unknown): string | null;
 }
 
-function defineTrack<T>(spec: TrackSpec<T>): Track<T> {
-  return {
-    ...spec,
-    encode(raw) {
-      const entry = spec.sanitize(raw);
-      if (entry === null) {
-        return null;
+interface EncoderSpec<T> {
+  maxEntryChars: number;
+  sanitize(raw: unknown): T | null;
+  shrink?(entry: T): T;
+}
+
+/**
+ * One entry as JSON within `maxEntryChars` (shrunk once if it helps), or
+ * `null`. The result is remembered per entry object: buffers replace an entry
+ * on update and never mutate it, so a checkpoint every 30 s re-scrubs only
+ * what is new. A throwing `sanitize` is not remembered.
+ */
+export function entryEncoder<T>(
+  spec: EncoderSpec<T>,
+): (raw: unknown) => string | null {
+  const cache = new WeakMap<object, string | null>();
+  return (raw) => {
+    const cacheable = typeof raw === 'object' && raw !== null;
+    if (cacheable && cache.has(raw)) {
+      return cache.get(raw) ?? null;
+    }
+    const entry = spec.sanitize(raw);
+    let text: string | null = null;
+    if (entry !== null) {
+      let json = JSON.stringify(entry);
+      if (json.length > spec.maxEntryChars && spec.shrink) {
+        json = JSON.stringify(spec.shrink(entry));
       }
-      let text = JSON.stringify(entry);
-      if (text.length > spec.maxEntryChars && spec.shrink) {
-        text = JSON.stringify(spec.shrink(entry));
-      }
-      return text.length > spec.maxEntryChars ? null : text;
-    },
+      text = json.length > spec.maxEntryChars ? null : json;
+    }
+    if (cacheable) {
+      cache.set(raw, text);
+    }
+    return text;
   };
+}
+
+function defineTrack<T>(spec: TrackSpec<T>): Track<T> {
+  return { ...spec, encode: entryEncoder(spec) };
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -298,6 +322,15 @@ const network = defineTrack<NetworkLogEntry>({
 
 /**
  * Every buffer that is saved and replayed. A new buffer is one row here and
- * one optional top-level array in the saved session.
+ * one optional top-level array in the saved session. The screen profiles,
+ * startup marks and device snapshot are fixed-budget slices of the saved
+ * session, not tracks.
  */
 export const TRACKS = { timeline, performance, network };
+
+/** The same rows as a list, for code that treats every track alike. */
+export const TRACK_LIST: ReadonlyArray<Track<unknown>> = [
+  timeline,
+  performance,
+  network,
+];

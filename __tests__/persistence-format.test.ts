@@ -1,5 +1,7 @@
+import * as redact from '../src/modules/network/redact';
 import {
   MAX_SAVED_CHARS,
+  SESSION_TTL_MS,
   parseSession,
   serializeSession,
   toPersistedSession,
@@ -230,7 +232,130 @@ describe('serializeSession / parseSession', () => {
     const kept = parsed?.events.length ?? 0;
     expect(kept).toBeGreaterThan(0);
     expect(parsed?.events[0]?.id).toBe(`e${500 - kept}`);
-    expect(parsed?.screens?.length).toBeLessThanOrEqual(50);
+    expect(parsed?.screens).toHaveLength(50);
+  });
+
+  it('writes at most the cap per buffer, not only reads that many', () => {
+    const raw = JSON.parse(
+      serializeSession(
+        input({
+          events: Array.from({ length: 800 }, (_, i) => event(i)),
+          network: Array.from({ length: 800 }, (_, i) => request(i)),
+          screens: Array.from({ length: 60 }, (_, i) => screen(`S${i}`)),
+          startup: {
+            marks: Array.from({ length: 80 }, (_, i) => ({
+              name: `m${i}`,
+              at: i,
+              sinceStartMs: i,
+            })),
+          },
+        }),
+        META,
+      ),
+    ) as {
+      events: unknown[];
+      network: unknown[];
+      screens: unknown[];
+      startup: { marks: { name: string }[] };
+    };
+    expect(raw.events).toHaveLength(500);
+    expect(raw.network).toHaveLength(500);
+    expect(raw.screens).toHaveLength(50);
+    expect(raw.startup.marks).toHaveLength(50);
+    expect(raw.startup.marks[0]?.name).toBe('m30');
+  });
+
+  it('keeps the worst 50 screens, which the profiles list first', () => {
+    const screens = Array.from({ length: 60 }, (_, i) =>
+      screen(`Screen${i}`, { score: i }),
+    );
+    const names = roundTrip(input({ screens }))?.screens?.map((s) => s.screen);
+    expect(names).toHaveLength(50);
+    expect(names?.[0]).toBe('Screen0');
+    expect(names?.[49]).toBe('Screen49');
+  });
+
+  it('keeps a screen with many problems and a long URL, cut down', () => {
+    const busy = screen('Checkout', {
+      network: {
+        requests: 9,
+        slowRequests: 5,
+        worstMs: 4000,
+        worstUrl: `https://api.example.com/checkout?${'q=1&'.repeat(100)}`,
+      },
+      problems: Array.from({ length: 7 }, (_, i) => ({
+        kind: 'network' as const,
+        severity: 'warn' as const,
+        label: `Slow request ${i} ${'x'.repeat(280)}`,
+      })),
+    });
+    const saved = roundTrip(input({ screens: [busy] }))?.screens;
+    expect(saved).toHaveLength(1);
+    expect(saved?.[0]?.screen).toBe('Checkout');
+    expect(saved?.[0]?.problems).toHaveLength(3);
+    expect(saved?.[0]?.problems[0]?.label.length).toBeLessThanOrEqual(160);
+    expect(saved?.[0]?.network.worstUrl?.length).toBeLessThanOrEqual(128);
+  });
+
+  it('keeps the limits it documents', () => {
+    expect(MAX_SAVED_CHARS).toBe(512_000);
+    expect(SESSION_TTL_MS).toBe(7 * 24 * 60 * 60 * 1000);
+  });
+
+  describe('repeated saves', () => {
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it('scrubs an entry once and reuses it on the next save', () => {
+      const events = [event(1, { label: 'a' }), event(2, { label: 'b' })];
+      const network = [request(1)];
+      const base = input({ events, network, performance: [], screens: [] });
+      const first = serializeSession(base, META);
+      const text = jest.spyOn(redact, 'redactText');
+      const url = jest.spyOn(redact, 'scrubPersistedUrl');
+      const second = serializeSession(base, META);
+      expect(second).toBe(first);
+      expect(text).not.toHaveBeenCalled();
+      expect(url).not.toHaveBeenCalled();
+    });
+
+    it('scrubs again an entry that was replaced by a patched copy', () => {
+      const original = request(1);
+      const events = [event(1)];
+      serializeSession(input({ events, network: [original] }), META);
+      const url = jest.spyOn(redact, 'scrubPersistedUrl');
+      const patched = { ...original, status: 500, durationMs: 900 };
+      const value = serializeSession(
+        input({ events, network: [patched] }),
+        META,
+      );
+      expect(url).toHaveBeenCalled();
+      expect(parseSession(value)?.network?.[0]).toMatchObject({
+        status: 500,
+        durationMs: 900,
+      });
+    });
+
+    it('does not remember an entry that failed to serialise', () => {
+      let broken = true;
+      const flaky = event(1);
+      Object.defineProperty(flaky, 'label', {
+        get() {
+          if (broken) {
+            throw new Error('boom');
+          }
+          return 'fine';
+        },
+        enumerable: true,
+      });
+      const base = input({ events: [flaky] });
+      expect(parseSession(serializeSession(base, META))?.events).toEqual([]);
+      broken = false;
+      expect(parseSession(serializeSession(base, META))?.events).toHaveLength(
+        1,
+      );
+    });
   });
 
   it('lets a big buffer use the share a small one leaves', () => {
@@ -332,6 +457,11 @@ describe('serializeSession / parseSession', () => {
             severity: 'error',
           }),
           event(3, { label: 'refresh_token=SENT_REFRESH done' }),
+          event(4, {
+            type: 'memory',
+            data: { note: 'Bearer SENT_MEMORY12345678' },
+          }),
+          event(5, { screen: 'Cart?token=SENT_EVENT_SCREEN' }),
         ],
         network: [
           request(1, {
@@ -340,7 +470,7 @@ describe('serializeSession / parseSession', () => {
         ],
         performance: [sample(1, { screen: 'Home?token=SENT_SCREEN' })],
         screens: [
-          screen('Cart', {
+          screen('Cart?token=SENT_NAME', {
             network: {
               requests: 1,
               slowRequests: 1,
