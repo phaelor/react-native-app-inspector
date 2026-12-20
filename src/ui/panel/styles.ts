@@ -576,6 +576,107 @@ export function makePanelStyles(t: Theme) {
       minHeight: 120,
       textAlignVertical: 'top',
     },
+
+    // Replay card
+    replayCard: {
+      paddingBottom: 4,
+    },
+    replayDivider: {
+      height: StyleSheet.hairlineWidth,
+      backgroundColor: t.divider,
+      marginHorizontal: 14,
+    },
+    replayPrimary: {
+      color: t.text,
+      fontSize: 15,
+      fontWeight: '700',
+      fontVariant: ['tabular-nums'],
+      paddingHorizontal: 14,
+      paddingTop: 8,
+    },
+    replaySecondary: {
+      color: t.muted,
+      fontSize: 12,
+      fontWeight: '600',
+      fontVariant: ['tabular-nums'],
+      paddingHorizontal: 14,
+      marginTop: 1,
+    },
+    replayRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      height: 44,
+      paddingHorizontal: 4,
+      marginTop: 2,
+      direction: 'ltr',
+    },
+    replayStep: {
+      width: 44,
+      height: 44,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    replayStepText: {
+      color: t.accent,
+      fontSize: 22,
+      fontWeight: '600',
+    },
+    replayStepTextOff: {
+      color: t.faint,
+    },
+    replayTrack: {
+      flex: 1,
+      height: 44,
+    },
+    replayRail: {
+      position: 'absolute',
+      top: 27,
+      backgroundColor: t.muted,
+      borderRadius: 2,
+    },
+    replayStem: {
+      position: 'absolute',
+      top: 9,
+      width: 2,
+      height: 26,
+      backgroundColor: t.accent,
+    },
+    replayKnob: {
+      position: 'absolute',
+      backgroundColor: t.accent,
+    },
+    replayTickProblem: {
+      position: 'absolute',
+      top: 14,
+      width: 2,
+      height: 12,
+      backgroundColor: t.bad,
+    },
+    replayTickCrash: {
+      position: 'absolute',
+      top: 10,
+      width: 4,
+      height: 16,
+      backgroundColor: t.bad,
+    },
+    replayTickScreen: {
+      position: 'absolute',
+      top: 33,
+      width: 2,
+      height: 6,
+      backgroundColor: t.muted,
+    },
+    replayEmpty: {
+      height: 44,
+      marginTop: 2,
+      paddingHorizontal: 14,
+      justifyContent: 'center',
+    },
+    replayEmptyText: {
+      color: t.muted,
+      fontSize: 12,
+      fontWeight: '600',
+    },
   });
 }
 
