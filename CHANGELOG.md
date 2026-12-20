@@ -13,12 +13,22 @@
   saved by 0.3.x still load. Only a synchronous adapter (MMKV) guarantees
   the background save; AsyncStorage may not finish it before the app is
   suspended.
+- **Session replay: Pause becomes a scrubber over the session.** Drag a
+  track or step between events, and the Timeline, Network, Taps and Perf
+  tabs show the state at that moment, with requests still in flight marked
+  `pending`. **Settings → Previous session** opens the saved session in the
+  same scrubber, and the Timeline offers it after a crash, so the seconds
+  before it can be scrubbed. A saved session has no bodies, headers or cURL
+  and does not record a request still pending when the app died; a 0.3.x
+  save shows the timeline only.
 
 ### Changed
 
 - **`getPreviousSession()` is non-null on most launches.** Every
   backgrounding saves, so a non-null value no longer means a crash: check
   `reason`.
+- **Pause is in the header too.** The header's Pause becomes Go live while
+  paused; the Settings row stays.
 - **Clear session also deletes the saved session.** Saved sessions expire
   after seven days.
 - **Saved events keep only scalar `data`.** Objects and arrays in an event's

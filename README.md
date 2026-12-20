@@ -63,7 +63,7 @@ badge** floats over the app, and tapping it opens the panel.
 | **Screens** | Per-screen score **0–100** with the concrete problems: slow load, FPS drops, slow renders (development builds), memory growth, slow requests, slow taps. |
 | **Storage** | Key/value browser for AsyncStorage / MMKV / anything: search, pretty-printed JSON, edit, delete, clear. |
 | **Startup** | Time-to-interactive and custom marks (`AppInspector.mark('cache-ready')`). |
-| **Settings** | Pause live updates, share the session (native share sheet), clear, hide the badge. |
+| **Settings** | Pause live updates, open the previous session, share the session (native share sheet), clear, hide the badge. |
 
 Everything above is captured automatically — network, errors (`console.error`
 / uncaught), FPS/CPU/memory, renders, taps. You only add calls for what the
@@ -283,6 +283,32 @@ previous?.device; previous?.startup;
 
 - Reading the previous session never replays it into the live timeline or
   triggers your callbacks.
+</details>
+
+<details>
+<summary><b>Replay — scrub the session, or open the previous one</b></summary>
+
+**Pause** in the panel header freezes the session and turns the status card
+into a scrubber: drag along the track, or use the ‹ › buttons to jump between
+events. The Timeline, Network, Taps and Perf tabs show the state at that
+moment — the events and requests so far, the latest FPS and memory sample
+before it, requests still in flight as `pending`. **Go live** returns. The
+ticks on the track mark crashes, problems and screen changes; tapping near
+one snaps to it.
+
+With `storage` set, **Settings → Previous session** opens the session saved
+by the last launch in the same scrubber, and the Timeline offers it in a
+banner when that session ended in a crash. It reads the saved session only:
+nothing is replayed into the live timeline, and the live session keeps
+recording underneath.
+
+A saved session holds the timeline, performance samples, network metadata,
+screens, device and startup, as described under Previous session above.
+Bodies, headers and cURL are not saved, and a request still pending when the
+app died is not recorded, so the last seconds show finished requests only. A
+session saved by 0.3.x has the timeline only; the other tabs say so. A saved
+session ends at its last save, so a native crash or a kill after that is not
+in it. **Clear session** deletes it.
 </details>
 
 <details>
