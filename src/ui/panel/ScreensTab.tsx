@@ -1,10 +1,10 @@
-import { useState } from 'react';
 import type { ReactElement } from 'react';
 import { Text, TouchableOpacity, View } from 'react-native';
 import type { InspectorState } from '../../core';
 import type { ScreenProblem, ScreenProfile } from '../../core/types';
 import { Row } from './Row';
 import { usePanelStyles } from './styles';
+import { useSelection, type SelectionProps } from './useSelection';
 import { scoreColor } from '../theme';
 
 function ScreenListRow({
@@ -130,10 +130,16 @@ function ScreenDetail({
  * Per-screen performance profiles: each screen scored 0–100 with its concrete
  * problems. Tap a screen to see why it's slow.
  */
-export function ScreensTab({ state }: { state: InspectorState }): ReactElement {
+export function ScreensTab({
+  state,
+  selectedId,
+  onSelect,
+}: { state: InspectorState } & SelectionProps): ReactElement {
   const { styles } = usePanelStyles();
-  const [selected, setSelected] = useState<string | null>(null);
   const { screens } = state;
+  const [selected, setSelected] = useSelection({ selectedId, onSelect }, (id) =>
+    screens.some((s) => s.screen === id),
+  );
 
   if (screens.length === 0) {
     return (

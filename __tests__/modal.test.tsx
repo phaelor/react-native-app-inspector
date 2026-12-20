@@ -238,6 +238,37 @@ describe('<InspectorModal />', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it('system back leaves a screen detail before closing the modal', () => {
+    const onClose = jest.fn();
+    const { getByText, queryByText, UNSAFE_getByType } = render(
+      <InspectorModal visible initialTab="screens" onClose={onClose} />,
+    );
+    act(() => {
+      AppInspector.getStore().setScreens([
+        {
+          screen: 'Checkout',
+          visits: 1,
+          score: 72,
+          render: { commits: 3, avgMs: 4, slowRenders: 0, worstMs: 9 },
+          fps: { average: 57, drops: 0, jank: 0, frozen: 0 },
+          memory: {},
+          network: { requests: 0, slowRequests: 0, worstMs: 0 },
+          interactions: { count: 0, slowCount: 0, worstMs: 0 },
+          problems: [],
+        },
+      ]);
+    });
+    fireEvent.press(getByText('Checkout'));
+    expect(getByText(/Back to screens/)).toBeTruthy();
+
+    act(() => UNSAFE_getByType(Modal).props.onRequestClose());
+    expect(onClose).not.toHaveBeenCalled();
+    expect(queryByText(/Back to screens/)).toBeNull();
+
+    act(() => UNSAFE_getByType(Modal).props.onRequestClose());
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it('hides the search bar while a detail view is open', () => {
     const { getByText, queryByPlaceholderText } = render(
       <InspectorModal visible initialTab="network" />,

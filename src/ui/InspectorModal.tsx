@@ -341,7 +341,13 @@ export function InspectorModal({
             keyboardShouldPersistTaps="handled"
           >
             {tab === 'performance' && <PerformanceTab state={state} />}
-            {tab === 'screens' && <ScreensTab state={state} />}
+            {tab === 'screens' && (
+              <ScreensTab
+                state={state}
+                selectedId={detailId}
+                onSelect={setDetailId}
+              />
+            )}
             {tab === 'startup' && <StartupTab state={state} />}
             {tab === 'settings' && (
               <SettingsView
