@@ -13,6 +13,13 @@ import {
 
 export type TrackKey = 'timeline' | 'performance' | 'network';
 
+/** The entries of every track, in insertion order. */
+export type TrackData = {
+  timeline: TimelineEvent[];
+  performance: PerformanceSample[];
+  network: NetworkLogEntry[];
+};
+
 export interface TrackSpec<T> {
   key: TrackKey;
   /** Top-level array in the saved session. */
@@ -21,6 +28,8 @@ export interface TrackSpec<T> {
   kind: 'point' | 'span';
   /** Start of the entry, epoch ms. */
   time(entry: T): number;
+  /** When the entry joins the record, epoch ms: its end for a span. */
+  end(entry: T): number;
   /** Newest entries kept. */
   cap: number;
   /** An entry whose JSON is longer is shrunk, then dropped. */
@@ -291,6 +300,7 @@ const timeline = defineTrack<TimelineEvent>({
   field: 'events',
   kind: 'point',
   time: (event) => event.timestamp,
+  end: (event) => event.timestamp,
   cap: 500,
   maxEntryChars: 2048,
   weight: 3,
@@ -303,6 +313,7 @@ const performance = defineTrack<PerformanceSample>({
   field: 'performance',
   kind: 'point',
   time: (sample) => sample.timestamp,
+  end: (sample) => sample.timestamp,
   cap: 500,
   maxEntryChars: 320,
   weight: 1,
@@ -314,6 +325,7 @@ const network = defineTrack<NetworkLogEntry>({
   field: 'network',
   kind: 'span',
   time: (entry) => entry.startedAt,
+  end: (entry) => entry.startedAt + Math.max(0, entry.durationMs ?? 0),
   cap: 500,
   maxEntryChars: 720,
   weight: 2,

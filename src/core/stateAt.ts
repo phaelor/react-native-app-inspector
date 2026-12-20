@@ -1,0 +1,360 @@
+import type { InspectorState } from './store';
+import {
+  TRACKS,
+  TRACK_LIST,
+  type Track,
+  type TrackData,
+  type TrackKey,
+} from './tracks';
+import type {
+  NetworkLogEntry,
+  PerformanceSample,
+  TimelineEvent,
+} from './types';
+import type { ParsedSession, PersistReason } from '../modules/persistence';
+
+// Past this a sample no longer describes the moment, and a hole between two
+// samples is reported as a gap.
+const SAMPLE_REACH_MS = 3000;
+
+export type TrackSlices = Pick<InspectorState, TrackKey>;
+
+export interface SessionDescriptor {
+  origin: 'live' | 'previous';
+  startedAt: number;
+  /** First moment of the axis: the session start or the first entry. */
+  t0: number;
+  /** The moment the live state was frozen, or the save time. */
+  t1: number;
+  savedAt?: number;
+  reason?: PersistReason;
+  /** The first fatal error on the timeline. */
+  crash: { at: number; message: string } | null;
+  /** A slice that was not recorded differs from one that is empty. */
+  present: Record<TrackKey | 'screens' | 'startup' | 'device', boolean>;
+}
+
+export interface ReplaySource {
+  data: TrackData;
+  descriptor: SessionDescriptor;
+}
+
+export interface ReplayState {
+  t: number;
+  state: TrackSlices;
+  /** Started by `t` and not yet in `state.network`. */
+  inFlightIds: ReadonlySet<string>;
+  screen: string | null;
+  /** The performance sample describing `t`, or `null` if none is near. */
+  sample: PerformanceSample | null;
+}
+
+export interface SessionBounds {
+  start: number;
+  end: number;
+  perTrack: Partial<Record<TrackKey, [number, number]>>;
+  /** Pairs of consecutive samples more than `SAMPLE_REACH_MS` apart. */
+  perfGaps: Array<[number, number]>;
+}
+
+export interface ReplayMarks {
+  problems: number[];
+  crashes: number[];
+  screens: number[];
+  steps: number[];
+}
+
+interface Index {
+  /** Non-decreasing: the key of entry i is never below the key before it. */
+  keys: number[];
+  slice: { cursor: number; value: unknown[] } | null;
+  gaps: Array<[number, number]> | null;
+  pending: Set<string> | null;
+}
+
+const NO_IDS: ReadonlySet<string> = new Set<string>();
+// Buffers replace their arrays and never mutate them, so an array identifies
+// its index.
+const indexes = new WeakMap<readonly unknown[], Index>();
+
+function indexOf(track: Track<unknown>, entries: readonly unknown[]): Index {
+  const known = indexes.get(entries);
+  if (known && known.keys.length === entries.length) {
+    return known;
+  }
+  // A backward wall-clock step must not reorder what was recorded.
+  const keys: number[] = [];
+  let previous = -Infinity;
+  for (const entry of entries) {
+    previous = Math.max(track.end(entry), previous);
+    keys.push(previous);
+  }
+  const built: Index = { keys, slice: null, gaps: null, pending: null };
+  indexes.set(entries, built);
+  return built;
+}
+
+/** How many keys are at or below `t`. */
+function countUpTo(keys: readonly number[], t: number): number {
+  let low = 0;
+  let high = keys.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if ((keys[mid] as number) <= t) {
+      low = mid + 1;
+    } else {
+      high = mid;
+    }
+  }
+  return low;
+}
+
+function entriesOf(data: TrackData, track: Track<unknown>) {
+  const entries: readonly unknown[] | undefined = data[track.key];
+  return entries ?? [];
+}
+
+function sameIds(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a.size !== b.size) {
+    return false;
+  }
+  for (const id of a) {
+    if (!b.has(id)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function pendingRequests(
+  entries: readonly NetworkLogEntry[],
+  index: Index,
+  cursor: number,
+  t: number,
+): ReadonlySet<string> {
+  if (cursor === entries.length) {
+    return NO_IDS;
+  }
+  const ids = new Set<string>();
+  for (let i = cursor; i < entries.length; i++) {
+    const entry = entries[i];
+    if (entry && TRACKS.network.time(entry) <= t) {
+      ids.add(entry.id);
+    }
+  }
+  if (index.pending && sameIds(index.pending, ids)) {
+    return index.pending;
+  }
+  index.pending = ids;
+  return ids;
+}
+
+function screenAt(
+  events: readonly TimelineEvent[],
+  eventCursor: number,
+  samples: readonly PerformanceSample[],
+  sampleCursor: number,
+): string | null {
+  // An interaction is stamped when the tap ends but carries the screen the tap
+  // began on.
+  for (let i = eventCursor - 1; i >= 0; i--) {
+    const event = events[i];
+    if (event && event.type !== 'interaction' && event.screen !== undefined) {
+      return event.screen;
+    }
+  }
+  return samples[sampleCursor - 1]?.screen ?? null;
+}
+
+/**
+ * What the inspector held at `t`, as recorded: each list is the prefix of
+ * entries that had joined it by `t`. Before a list's first entry it may have
+ * been evicted, which is not "nothing happened": compare `t` with
+ * {@link sessionBounds}. When `t` has not moved past the last entry, the
+ * source arrays themselves come back.
+ */
+export function stateAt(t: number, data: TrackData): ReplayState {
+  const slices: Record<string, readonly unknown[]> = {};
+  for (const track of TRACK_LIST) {
+    const entries = entriesOf(data, track);
+    const index = indexOf(track, entries);
+    const cursor = countUpTo(index.keys, t);
+    if (cursor === entries.length) {
+      slices[track.key] = entries;
+      continue;
+    }
+    if (index.slice?.cursor !== cursor) {
+      index.slice = { cursor, value: entries.slice(0, cursor) };
+    }
+    slices[track.key] = index.slice.value;
+  }
+
+  const events = data.timeline;
+  const samples = data.performance;
+  const requests = data.network;
+  const eventCursor = countUpTo(indexOf(TRACKS.timeline, events).keys, t);
+  const perf = indexOf(TRACKS.performance, samples);
+  const sampleCursor = countUpTo(perf.keys, t);
+  const sampleKey = perf.keys[sampleCursor - 1];
+  const net = indexOf(TRACKS.network, requests);
+
+  return {
+    t,
+    // Each slice is the prefix of its own track, as the loop built it.
+    state: slices as TrackSlices,
+    inFlightIds: pendingRequests(requests, net, countUpTo(net.keys, t), t),
+    screen: screenAt(events, eventCursor, samples, sampleCursor),
+    sample:
+      sampleKey !== undefined && t - sampleKey <= SAMPLE_REACH_MS
+        ? (samples[sampleCursor - 1] ?? null)
+        : null,
+  };
+}
+
+export function sessionBounds(data: TrackData): SessionBounds | null {
+  const perTrack: SessionBounds['perTrack'] = {};
+  let start = Infinity;
+  let end = -Infinity;
+  for (const track of TRACK_LIST) {
+    const entries = entriesOf(data, track);
+    const { keys } = indexOf(track, entries);
+    const first = keys[0];
+    const last = keys[keys.length - 1];
+    if (first === undefined || last === undefined) {
+      continue;
+    }
+    perTrack[track.key] = [first, last];
+    start = Math.min(start, first);
+    end = Math.max(end, last);
+  }
+  if (start === Infinity) {
+    return null;
+  }
+  return { start, end, perTrack, perfGaps: perfGaps(data.performance) };
+}
+
+function perfGaps(samples: readonly PerformanceSample[]) {
+  const index = indexOf(TRACKS.performance, samples);
+  if (!index.gaps) {
+    const gaps: Array<[number, number]> = [];
+    for (let i = 1; i < index.keys.length; i++) {
+      const before = index.keys[i - 1] as number;
+      const after = index.keys[i] as number;
+      if (after - before > SAMPLE_REACH_MS) {
+        gaps.push([before, after]);
+      }
+    }
+    index.gaps = gaps;
+  }
+  return index.gaps.map((gap): [number, number] => [gap[0], gap[1]]);
+}
+
+function findCrash(events: readonly TimelineEvent[]) {
+  const fatal = events.find(
+    (event) => event.type === 'error' && event.data?.fatal === true,
+  );
+  return fatal ? { at: fatal.timestamp, message: fatal.label } : null;
+}
+
+function mergeSorted(lists: ReadonlyArray<readonly number[]>): number[] {
+  return Array.from(new Set(lists.flat())).sort((a, b) => a - b);
+}
+
+/**
+ * Where the scrubber can snap, from the timeline and the performance samples
+ * only: network rows are stamped by another clock path and would disagree with
+ * "as of t" by the delivery lag.
+ */
+export function replayMarks(data: TrackData): ReplayMarks {
+  const { keys } = indexOf(TRACKS.timeline, data.timeline);
+  const marks: ReplayMarks = {
+    problems: [],
+    crashes: [],
+    screens: [],
+    steps: [],
+  };
+  data.timeline.forEach((event, i) => {
+    const key = keys[i] as number;
+    if (event.severity === 'error') {
+      marks.problems.push(key);
+    }
+    if (event.type === 'error' && event.data?.fatal === true) {
+      marks.crashes.push(key);
+    }
+    if (event.type === 'navigation') {
+      marks.screens.push(key);
+    }
+  });
+  marks.steps = mergeSorted(
+    TRACK_LIST.filter((track) => track.kind === 'point').map(
+      (track) => indexOf(track, entriesOf(data, track)).keys,
+    ),
+  );
+  return marks;
+}
+
+function descriptorBounds(data: TrackData, startedAt: number, t1: number) {
+  const bounds = sessionBounds(data);
+  return {
+    t0: bounds ? Math.min(startedAt, bounds.start) : startedAt,
+    t1,
+  };
+}
+
+/** A loaded session; builds nothing but plain data. */
+export function sessionSource(parsed: ParsedSession): ReplaySource {
+  const data: TrackData = {
+    timeline: parsed.events,
+    performance: parsed.performance ?? [],
+    network: parsed.network ?? [],
+  };
+  return {
+    data,
+    descriptor: {
+      origin: 'previous',
+      startedAt: parsed.startedAt,
+      ...descriptorBounds(data, parsed.startedAt, parsed.savedAt),
+      savedAt: parsed.savedAt,
+      reason: parsed.reason,
+      crash: findCrash(parsed.events),
+      present: {
+        timeline: true,
+        performance: parsed.performance !== undefined,
+        network: parsed.network !== undefined,
+        screens: parsed.screens !== undefined,
+        startup: parsed.startup !== undefined,
+        device: parsed.device !== undefined,
+      },
+    },
+  };
+}
+
+/** The live state, frozen at `pausedAt`. */
+export function replaySourceFromState(
+  state: Pick<InspectorState, TrackKey | 'device' | 'screens' | 'startup'>,
+  startedAt: number,
+  pausedAt: number,
+): ReplaySource {
+  const data: TrackData = {
+    timeline: state.timeline,
+    performance: state.performance,
+    network: state.network,
+  };
+  return {
+    data,
+    descriptor: {
+      origin: 'live',
+      startedAt,
+      ...descriptorBounds(data, startedAt, pausedAt),
+      crash: findCrash(state.timeline),
+      present: {
+        timeline: true,
+        performance: true,
+        network: true,
+        screens: true,
+        startup: true,
+        device: state.device !== null,
+      },
+    },
+  };
+}
