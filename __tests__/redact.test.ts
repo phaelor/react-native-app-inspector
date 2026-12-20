@@ -161,6 +161,84 @@ describe('scrubPersistedUrl', () => {
   });
 });
 
+describe('scrubPersistedUrl opaque segments', () => {
+  const JWT_PATH =
+    'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dBjftJeZ4CVPmB92K27uhbUJU1p1r';
+
+  it('replaces a JWT used as a path segment', () => {
+    expect(scrubPersistedUrl(`https://a.com/verify/${JWT_PATH}/done`)).toBe(
+      'https://a.com/verify/:id/done',
+    );
+    expect(
+      scrubPersistedUrl('https://a.com/v/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIx'),
+    ).toBe('https://a.com/v/:id');
+  });
+
+  it('replaces a percent-encoded base64 segment', () => {
+    expect(
+      scrubPersistedUrl('https://a.com/reset/AbCdEfGhIjKlMnOpQrStUv%3D%3D/x'),
+    ).toBe('https://a.com/reset/:id/x');
+  });
+
+  it.each([
+    'v1.2.3',
+    'app.bundle.js',
+    'index.android.bundle',
+    'users.json',
+    'orders',
+    '12345',
+    'my.file.name.pdf',
+    'status%20page',
+    'caf%C3%A9',
+  ])('leaves %s alone', (segment) => {
+    expect(scrubPersistedUrl(`https://a.com/${segment}/x`)).toBe(
+      `https://a.com/${segment}/x`,
+    );
+  });
+});
+
+describe('redactUrl nested URLs', () => {
+  it('redacts a URL carried in a query value, encoded or not', () => {
+    expect(
+      redactUrl(
+        'https://a.com/login?next=https%3A%2F%2Fb.com%2Fcb%3Ftoken%3DSENT_X',
+      ),
+    ).toBe(
+      `https://a.com/login?next=${encodeURIComponent(`https://b.com/cb?token=${REDACTED}`)}`,
+    );
+    expect(
+      redactUrl('https://a.com/login?next=https://b.com/cb?token=SENT_X'),
+    ).toBe(`https://a.com/login?next=https://b.com/cb?token=${REDACTED}`);
+    expect(redactUrl('https://a.com/l#/cb?return=https://u:p@b.com/x')).toBe(
+      `https://a.com/l#/cb?return=https://${REDACTED}@b.com/x`,
+    );
+  });
+
+  it('looks into three levels and then stops', () => {
+    const inner = 'https://c.com/x?token=SENT_DEEP';
+    const level = (url: string) =>
+      `https://h.com/r?u=${encodeURIComponent(url)}`;
+    const three = level(level(level(inner)));
+    expect(redactUrl(three)).not.toContain('SENT_DEEP');
+    const four = level(three);
+    expect(redactUrl(four)).toContain('SENT_DEEP');
+  });
+
+  it('leaves a harmless nested URL byte for byte', () => {
+    const url = 'https://a.com/l?next=https%3A%2F%2Fb.com%2Fhome%3Fpage%3D2';
+    expect(redactUrl(url)).toBe(url);
+  });
+
+  it.each(['oobCode', 'jwt', 'bearer', 'auth_code', 'sas'])(
+    'redacts the %s query parameter',
+    (name) => {
+      expect(redactUrl(`https://a.com/x?${name}=SENT_X&page=2`)).toBe(
+        `https://a.com/x?${name}=${REDACTED}&page=2`,
+      );
+    },
+  );
+});
+
 describe('redactText', () => {
   it('replaces Bearer and Basic credentials', () => {
     expect(redactText('Authorization: Bearer abc.DEF-123_xyz== failed')).toBe(
@@ -189,6 +267,62 @@ describe('redactText', () => {
     );
     expect(redactText('body {"access_token":"SECRET","name":"bob"}')).toBe(
       `body {"access_token":"${REDACTED}","name":"bob"}`,
+    );
+  });
+
+  it('replaces quoted keys, colon separators and non-string values', () => {
+    expect(redactText("{'password': 'SENT_A', 'name': 'bob'}")).toBe(
+      `{'password': '${REDACTED}', 'name': 'bob'}`,
+    );
+    expect(redactText('{"pin": 1234, "ok": 1}')).toBe(
+      `{"pin": ${REDACTED}, "ok": 1}`,
+    );
+    expect(redactText('retry with token: SENT_B please')).toBe(
+      `retry with token: ${REDACTED} please`,
+    );
+    expect(redactText('password = SENT_C')).toBe(`password = ${REDACTED}`);
+    expect(redactText('cfg {token: "SENT_D"}')).not.toContain('SENT_D');
+  });
+
+  it('does not let a non-secret key hide the secret behind it', () => {
+    expect(redactText('auth failed: password=SENT_E')).toBe(
+      `auth failed: password=${REDACTED}`,
+    );
+  });
+
+  it('replaces lower-case and upper-case bearer, and other schemes', () => {
+    expect(redactText('authorization: bearer SENT_FGHIJKLM')).not.toContain(
+      'SENT_F',
+    );
+    expect(redactText('got BEARER SENT_GHIJKLMN')).toBe(
+      `got BEARER ${REDACTED}`,
+    );
+    expect(redactText('Authorization: Token SENT_HIJKLM')).toBe(
+      `Authorization: Token ${REDACTED}`,
+    );
+    expect(redactText('Proxy-Authorization: Digest SENT_IJKLMN')).toBe(
+      `Proxy-Authorization: Digest ${REDACTED}`,
+    );
+    expect(redactText('Authorization: Bearer abc')).toBe(
+      `Authorization: Bearer ${REDACTED}`,
+    );
+  });
+
+  it('keeps redacting when a secret is followed by prose and stays idempotent', () => {
+    const once = redactText(
+      'Authorization: Token SENT_J12345 {"token": 5} token: SENT_K password=x',
+    );
+    expect(once).not.toMatch(/SENT_/);
+    expect(redactText(once)).toBe(once);
+  });
+
+  it('does not redact a JWT glued to a hyphenated word in quadratic time', () => {
+    const started = Date.now();
+    redactText('eyJaaaaa-'.repeat(20_000));
+    redactText('-eyJ'.repeat(50_000));
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(redactText('x eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIx.sig12 y')).toBe(
+      `x ${REDACTED} y`,
     );
   });
 

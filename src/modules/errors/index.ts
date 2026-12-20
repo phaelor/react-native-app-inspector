@@ -34,17 +34,28 @@ function scrubMessage(text: string): string {
   );
 }
 
+/** A hostile getter, `toString` or Proxy must not break the app's own logging. */
+function describe(arg: unknown): string {
+  try {
+    if (arg instanceof Error) {
+      return arg.message;
+    }
+    return typeof arg === 'object' ? safeJson(redactValue(arg)) : String(arg);
+  } catch {
+    return '[unserializable]';
+  }
+}
+
+function describeText(value: unknown): string {
+  try {
+    return String(value);
+  } catch {
+    return '[unserializable]';
+  }
+}
+
 function stringify(args: unknown[]): string {
-  return scrubMessage(
-    args
-      .map((a) => {
-        if (a instanceof Error) {
-          return a.message;
-        }
-        return typeof a === 'object' ? safeJson(redactValue(a)) : String(a);
-      })
-      .join(' '),
-  );
+  return scrubMessage(args.map(describe).join(' '));
 }
 
 function safeJson(value: unknown): string {
@@ -109,13 +120,18 @@ export class ErrorTracker {
     this.previousHandler = errorUtils.getGlobalHandler();
     const previous = this.previousHandler;
     errorUtils.setGlobalHandler((error: unknown, isFatal?: boolean) => {
-      const message = error instanceof Error ? error.message : String(error);
-      this.onEntry({
-        message: scrubMessage(message),
-        severity: 'error',
-        source: 'uncaught',
-        fatal: isFatal,
-      });
+      try {
+        this.onEntry({
+          message: scrubMessage(
+            error instanceof Error ? describe(error) : describeText(error),
+          ),
+          severity: 'error',
+          source: 'uncaught',
+          fatal: isFatal,
+        });
+      } catch {
+        // Recording must never keep the app's own handler from running.
+      }
       previous?.(error, isFatal);
     });
   }

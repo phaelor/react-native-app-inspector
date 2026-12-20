@@ -124,6 +124,96 @@ describe('ErrorTracker', () => {
       expect(entries[1]?.message).toBe(`token=${REDACTED}`);
     });
 
+    describe('hostile arguments', () => {
+      let calls: unknown[][];
+      let previous: jest.Mock;
+
+      beforeEach(() => {
+        calls = [];
+        previous = jest.fn();
+        tracker.stop();
+        const record = (...args: unknown[]) => {
+          calls.push(args);
+        };
+        console.error = record;
+        console.warn = record;
+        tracker = new ErrorTracker({ onEntry: (e) => entries.push(e) });
+        tracker.start();
+      });
+
+      function hostile(): Record<string, unknown>[] {
+        const throwingGetter = {
+          get boom(): string {
+            throw new Error('getter');
+          },
+        };
+        const throwingToString = {
+          toString(): string {
+            throw new Error('toString');
+          },
+        };
+        const proxy = new Proxy(
+          {},
+          {
+            ownKeys() {
+              throw new Error('ownKeys');
+            },
+          },
+        );
+        const revoked = Proxy.revocable({}, {});
+        revoked.revoke();
+        let deep: Record<string, unknown> = {};
+        const root = deep;
+        for (let i = 0; i < 10_000; i++) {
+          const next: Record<string, unknown> = {};
+          deep.next = next;
+          deep = next;
+        }
+        return [throwingGetter, throwingToString, proxy, revoked.proxy, root];
+      }
+
+      it('still records and forwards a console call it cannot read', () => {
+        for (const arg of hostile()) {
+          console.error('bad', arg);
+        }
+        expect(entries).toHaveLength(5);
+        expect(calls).toHaveLength(5);
+        for (const entry of entries) {
+          expect(entry.message.startsWith('bad ')).toBe(true);
+        }
+      });
+
+      it('keeps the other arguments of the same call', () => {
+        console.warn('before', hostile()[2], `Bearer ${SECRET}`);
+        expect(entries[0]?.message).toContain('before');
+        expect(entries[0]?.message).toContain(`Bearer ${REDACTED}`);
+        expect(calls).toHaveLength(1);
+      });
+
+      it('runs the app handler for an uncaught value it cannot read', () => {
+        type Handler = (e: unknown, fatal?: boolean) => void;
+        tracker.stop();
+        const holder: { current: Handler } = { current: previous };
+        g.ErrorUtils = {
+          getGlobalHandler: () => holder.current,
+          setGlobalHandler: (h: Handler) => {
+            holder.current = h;
+          },
+        };
+        tracker = new ErrorTracker({ onEntry: (e) => entries.push(e) });
+        tracker.start();
+        const bad = {
+          toString(): string {
+            throw new Error('toString');
+          },
+        };
+        expect(() => holder.current(bad, true)).not.toThrow();
+        expect(previous).toHaveBeenCalledWith(bad, true);
+        expect(entries).toHaveLength(1);
+        expect(entries[0]?.message).toBe('[unserializable]');
+      });
+    });
+
     it('caps a huge message', () => {
       console.error(`x${'y'.repeat(200_000)}`);
       const message = entries[0]?.message ?? '';

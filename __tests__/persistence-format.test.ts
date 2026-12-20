@@ -371,6 +371,36 @@ describe('serializeSession / parseSession', () => {
     expect(value).toContain(':id');
   });
 
+  it('scrubs a JWT and a percent-encoded token used as path segments', () => {
+    const jwt =
+      'eyJhbGciOiJIUzI1NiJ9SENT.eyJzdWIiOiIxMjM0NTY3ODkwIn0SENT.dBjftJeZ4CVPmB92K27uhbUJU1p1r';
+    const encoded = 'AbCdEfGhIjKlMnOpQrStUvSENT%3D%3D';
+    const value = serializeSession(
+      input({
+        events: [
+          event(1, {
+            type: 'network',
+            data: { url: `https://h.example/verify/${jwt}/x`, status: 200 },
+          }),
+          event(2, {
+            type: 'network',
+            data: { url: `https://h.example/reset/${encoded}`, status: 200 },
+          }),
+        ],
+        network: [
+          request(1, { url: `https://h.example/verify/${jwt}/x` }),
+          request(2, { url: `https://h.example/reset/${encoded}` }),
+        ],
+      }),
+      META,
+    );
+    expect(value).not.toMatch(/SENT/);
+    expect(parseSession(value)?.network?.map((r) => r.url)).toEqual([
+      'https://h.example/verify/:id/x',
+      'https://h.example/reset/:id',
+    ]);
+  });
+
   it('writes a slice only when it was given', () => {
     const parsed = roundTrip({
       session: 's',
