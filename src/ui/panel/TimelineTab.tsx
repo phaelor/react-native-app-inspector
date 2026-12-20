@@ -14,6 +14,7 @@ import { Row } from './Row';
 import { CopyButton } from './CopyButton';
 import { usePanelStyles } from './styles';
 import { useSelection, type SelectionProps } from './useSelection';
+import type { Theme } from '../theme';
 
 const TYPE_TAG: Record<TimelineEvent['type'], string> = {
   lifecycle: 'LIFE',
@@ -36,14 +37,14 @@ const SEVERITY_FILTERS: Array<{
   { key: 'error', label: 'Error' },
 ];
 
-function severityColor(severity: TimelineSeverity): string {
+function severityColor(theme: Theme, severity: TimelineSeverity): string {
   switch (severity) {
     case 'error':
-      return '#ef4444';
+      return theme.bad;
     case 'warn':
-      return '#f59e0b';
+      return theme.warn;
     default:
-      return '#6b7280';
+      return theme.muted;
   }
 }
 
@@ -123,7 +124,7 @@ function TimelineEventRow({
   event: TimelineEvent;
   onPress: () => void;
 }): ReactElement {
-  const { styles } = usePanelStyles();
+  const { styles, theme } = usePanelStyles();
   return (
     <TouchableOpacity
       accessibilityRole="button"
@@ -131,7 +132,11 @@ function TimelineEventRow({
       style={styles.eventRow}
     >
       <View
-        style={[styles.dot, { backgroundColor: severityColor(event.severity) }]}
+        testID={`inspector-event-dot-${event.id}`}
+        style={[
+          styles.dot,
+          { backgroundColor: severityColor(theme, event.severity) },
+        ]}
       />
       <Text style={styles.eventTime}>{seconds(event.sinceStartMs)}</Text>
       <View style={styles.tagChip}>

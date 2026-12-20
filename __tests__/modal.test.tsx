@@ -1,8 +1,9 @@
 import { act, fireEvent, render } from '@testing-library/react-native';
-import { Modal } from 'react-native';
+import { Modal, StyleSheet } from 'react-native';
 import { InspectorModal } from '../src/ui';
 import { splitUrl } from '../src/ui/panel/NetworkTab';
 import { AppInspector } from '../src/core';
+import { ThemeProvider, darkTheme, lightTheme } from '../src/ui/theme';
 
 function pushRequest(over: Record<string, unknown> = {}): void {
   act(() => {
@@ -267,6 +268,35 @@ describe('<InspectorModal />', () => {
 
     act(() => UNSAFE_getByType(Modal).props.onRequestClose());
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['light', lightTheme],
+    ['dark', darkTheme],
+  ])('colours timeline severity dots from the %s theme', (_name, theme) => {
+    const { getByTestId } = render(
+      <ThemeProvider value={theme}>
+        <InspectorModal visible initialTab="timeline" />
+      </ThemeProvider>,
+    );
+    act(() => {
+      AppInspector.getStore().setTimeline(
+        (['error', 'warn', 'info'] as const).map((severity, i) => ({
+          id: severity,
+          type: 'lifecycle',
+          label: `${severity} event`,
+          timestamp: 1000 + i,
+          sinceStartMs: i,
+          severity,
+        })),
+      );
+    });
+    const color = (id: string) =>
+      StyleSheet.flatten(getByTestId(`inspector-event-dot-${id}`).props.style)
+        .backgroundColor;
+    expect(color('error')).toBe(theme.bad);
+    expect(color('warn')).toBe(theme.warn);
+    expect(color('info')).toBe(theme.muted);
   });
 
   it('hides the search bar while a detail view is open', () => {
