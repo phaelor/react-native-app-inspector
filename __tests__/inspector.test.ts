@@ -80,6 +80,22 @@ describe('AppInspector controller', () => {
       expect(resume).not.toHaveBeenCalled();
     });
 
+    it('stops and restarts the real frame loop', () => {
+      jest.useFakeTimers();
+      try {
+        AppInspector.start();
+        const running = jest.getTimerCount();
+        expect(running).toBeGreaterThan(0);
+        AppInspector.notifyAppState('background');
+        expect(jest.getTimerCount()).toBeLessThan(running);
+        AppInspector.notifyAppState('active');
+        expect(jest.getTimerCount()).toBe(running);
+      } finally {
+        AppInspector.stop();
+        jest.useRealTimers();
+      }
+    });
+
     it('does nothing when the performance module is off', () => {
       const pause = jest.spyOn(PerformanceMonitor.prototype, 'pause');
       const resume = jest.spyOn(PerformanceMonitor.prototype, 'resume');

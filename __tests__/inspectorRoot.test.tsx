@@ -154,6 +154,37 @@ describe('<InspectorRoot />', () => {
       expect(notify.mock.calls).toEqual([['background']]);
     });
 
+    it('registers no AppState listener while disabled', () => {
+      const notify = jest.spyOn(AppInspector, 'notifyAppState');
+      captureAppState('background');
+      const add = jest.mocked(AppState.addEventListener);
+      add.mockClear();
+      render(
+        <InspectorRoot enabled={false}>
+          <Text>app</Text>
+        </InspectorRoot>,
+      );
+      expect(add).not.toHaveBeenCalled();
+      expect(notify).not.toHaveBeenCalled();
+    });
+
+    it('pauses once when enabled flips on while in the background', () => {
+      const notify = jest.spyOn(AppInspector, 'notifyAppState');
+      captureAppState('background');
+      const { rerender } = render(
+        <InspectorRoot enabled={false}>
+          <Text>app</Text>
+        </InspectorRoot>,
+      );
+      expect(notify).not.toHaveBeenCalled();
+      rerender(
+        <InspectorRoot enabled>
+          <Text>app</Text>
+        </InspectorRoot>,
+      );
+      expect(notify.mock.calls).toEqual([['background']]);
+    });
+
     it.each<AppStateStatus>(['inactive', 'unknown', 'active'])(
       'does not pause at mount for %s',
       (state) => {
