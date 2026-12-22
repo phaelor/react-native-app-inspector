@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
-import { Modal, Share, StyleSheet } from 'react-native';
+import { AccessibilityInfo, Modal, Share, StyleSheet } from 'react-native';
 import { AppInspector } from '../src/core';
 import { InspectorModal } from '../src/ui';
 import { ThemeProvider, darkTheme, lightTheme } from '../src/ui/theme';
@@ -244,7 +244,13 @@ describe('<InspectorModal /> replay', () => {
         /^Previous session crashed at \d\d:\d\d\. Open it\.$/,
       );
 
+      const said = jest
+        .spyOn(AccessibilityInfo, 'announceForAccessibility')
+        .mockImplementation(() => undefined);
+      said.mockClear();
       fireEvent.press(banner);
+      expect(said.mock.calls).toEqual([['Previous session, at the crash']]);
+      said.mockRestore();
       expect(screen.getByText('Previous session')).toBeTruthy();
       expect(readout()).toBe('At the crash');
       expect(screen.getByText('SavedCrash')).toBeTruthy();

@@ -17,8 +17,9 @@ import { shareLogs, shareSession } from '../export/share';
 import type { NetworkLogEntry } from '../core/types';
 import type { PreviousSessionStatus } from '../modules/persistence';
 import { formatTime } from './replay/format';
+import { announce } from './announce';
 import { useReplay, type ReplayMode } from './replay/useReplay';
-import type { ReplayAt, ReplayView } from './replay/view';
+import type { ReplayView } from './replay/view';
 import { usePreviousSession } from './usePreviousSession';
 import { useInspectorState } from './useInspectorState';
 import { useModalInsets } from './useModalInsets';
@@ -368,28 +369,24 @@ export function InspectorModal({
   );
   const t = replay.replay?.t;
   const sample = replay.replay?.at.sample ?? null;
-  const at = useMemo<ReplayAt | undefined>(
-    () => (t === undefined ? undefined : { t, pending, sample }),
-    [t, pending, sample],
-  );
 
+  const crashed = saved?.crashed === true;
   const lastMode = useRef(mode);
   useEffect(() => {
     if (lastMode.current === mode) {
       return;
     }
     lastMode.current = mode;
-    // Missing in some jest environments, like the rest of the module.
-    if (typeof AccessibilityInfo?.announceForAccessibility === 'function') {
-      AccessibilityInfo.announceForAccessibility(
-        mode === 'live'
-          ? 'Live'
-          : mode === 'paused'
-            ? 'Paused'
+    announce(
+      mode === 'live'
+        ? 'Live'
+        : mode === 'paused'
+          ? 'Paused'
+          : crashed
+            ? 'Previous session, at the crash'
             : 'Previous session',
-      );
-    }
-  }, [mode]);
+    );
+  }, [mode, crashed]);
 
   const selectTab = (key: Tab): void => {
     setTab(key);
@@ -436,7 +433,7 @@ export function InspectorModal({
     detailId === null &&
     !replay.openedPrevious &&
     previous.status === 'ready' &&
-    saved?.crashed === true;
+    crashed;
   const tabCounts: Partial<Record<Tab, number>> = {
     timeline: state.timeline.filter((e) => e.severity === 'error').length,
     network: state.network.filter(isFailedRequest).length,
@@ -610,7 +607,10 @@ export function InspectorModal({
             state={state}
             search={search}
             view={view}
-            at={at}
+            pending={pending}
+            // Only an unfinished row depends on the exact moment; the tab
+            // stays still for the rest.
+            t={pending.length > 0 ? t : undefined}
             selectedId={detailId}
             onSelect={setDetailId}
           />
@@ -633,7 +633,12 @@ export function InspectorModal({
           >
             {note ? <ReplayNote>{note}</ReplayNote> : null}
             {tab === 'performance' && (
-              <PerformanceTab state={state} view={view} at={at} />
+              <PerformanceTab
+                state={state}
+                view={view}
+                sample={sample}
+                t={sample ? undefined : t}
+              />
             )}
             {tab === 'screens' && (
               <ScreensTab

@@ -5,6 +5,7 @@ import type {
   PerformanceSample,
   TimelineEvent,
 } from '../src/core/types';
+import { FlatList, StyleSheet } from 'react-native';
 import { InspectorModal } from '../src/ui';
 import {
   resetController,
@@ -142,6 +143,11 @@ describe('<InspectorModal /> tabs as of the cursor', () => {
       press('inspector-scrubber-prev');
       expect(screen.getByText('pending')).toBeTruthy();
       expect(screen.getByText('500ms so far')).toBeTruthy();
+      // The word is wider than the column of three-digit codes.
+      const { width } = StyleSheet.flatten(
+        screen.getByText('pending').props.style,
+      );
+      expect(width).toBeUndefined();
       expect(screen.queryByText('ERR')).toBeNull();
       expect(screen.queryByText('1')).toBeNull();
 
@@ -225,6 +231,52 @@ describe('<InspectorModal /> tabs as of the cursor', () => {
       ).toBeTruthy();
     });
   });
+
+  it('says a capture that is off is off', () => {
+    AppInspector.configure({ modules: { network: false, performance: false } });
+    addEvent({ type: 'lifecycle', label: 'A', timestamp: Date.now() - 4000 });
+    render(<InspectorModal visible initialTab="network" />);
+    press('inspector-pause-toggle');
+    expect(screen.getByText('Network capture is off.')).toBeTruthy();
+    tab('Perf');
+    expect(screen.getByText('Performance capture is off.')).toBeTruthy();
+  });
+
+  it.each(['timeline', 'network', 'interactions'] as const)(
+    'returns the %s list to its top when the cursor changes its first row',
+    (initialTab) => {
+      const scroll = jest
+        .spyOn(FlatList.prototype, 'scrollToOffset')
+        .mockImplementation(() => undefined);
+      const t = Date.now();
+      for (const ago of [6000, 4000, 2000]) {
+        addEvent({
+          type: 'interaction',
+          label: `tap ${ago}`,
+          durationMs: 40,
+          timestamp: t - ago,
+        });
+        pushRequest({
+          id: `r${ago}`,
+          startedAt: t - ago - 100,
+          durationMs: 50,
+          status: 200,
+        });
+      }
+      render(<InspectorModal visible initialTab={initialTab} />);
+      addEvent({ type: 'interaction', label: 'tap now', durationMs: 40 });
+      press('inspector-pause-toggle');
+      expect(scroll).not.toHaveBeenCalled();
+      press('inspector-scrubber-prev');
+      press('inspector-scrubber-prev');
+      press('inspector-scrubber-prev');
+      expect(scroll).toHaveBeenCalledWith({ offset: 0, animated: false });
+
+      scroll.mockClear();
+      press('inspector-pause-toggle');
+      expect(scroll).not.toHaveBeenCalled();
+    },
+  );
 
   it('lists the taps up to the cursor and says so when there are none', () => {
     const t = Date.now();

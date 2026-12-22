@@ -792,7 +792,7 @@ describe('sessionBounds', () => {
 });
 
 describe('replayMarks', () => {
-  it('derives problems, crashes, screens and steps from timeline and samples', () => {
+  it('derives every mark from the timeline, not from the samples', () => {
     const marks = replayMarks(
       data({
         timeline: [
@@ -814,7 +814,7 @@ describe('replayMarks', () => {
     expect(marks.problems).toEqual([200, 300, 320]);
     expect(marks.crashes).toEqual([300]);
     expect(marks.screens).toEqual([100]);
-    expect(marks.steps).toEqual([100, 200, 250, 300, 320, 1000]);
+    expect(marks.steps).toEqual([100, 200, 250, 300, 320]);
   });
 
   it('leaves out a track whose stamps are all unusable', () => {
@@ -905,7 +905,7 @@ describe('the track registry', () => {
         logs: [100, 400],
       });
       expect(sessionBounds(source)?.start).toBe(100);
-      expect(replayMarks(source).steps).toEqual([100, 400, 1000]);
+      expect(replayMarks(source).steps).toEqual([]);
     } finally {
       registry.splice(0, registry.length, ...list);
     }

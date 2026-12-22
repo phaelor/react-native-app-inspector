@@ -9,7 +9,8 @@ import { usePerfSeries } from '../usePerfSeries';
 import { fpsColor } from '../theme';
 import { usePanelStyles } from './styles';
 import { formatSpan } from '../replay/format';
-import type { ReplayAt, ReplayView } from '../replay/view';
+import type { ReplayView } from '../replay/view';
+import { ReplayNote } from './ReplayNote';
 
 function mb(value: number | undefined): string {
   return value !== undefined ? `${value} MB` : 'n/a';
@@ -44,19 +45,23 @@ function Chart({
 function PerformanceTabBase({
   state,
   view,
-  at,
+  sample = null,
+  t,
 }: {
   state: InspectorState;
   view?: ReplayView;
-  at?: ReplayAt;
+  /** The sample at the shown moment, when replaying and there is one. */
+  sample?: PerformanceSample | null;
+  /** The shown moment; needed only without a `sample`. */
+  t?: number;
 }): ReactElement {
   const { styles, theme } = usePanelStyles();
   const samples = state.performance;
   const series = usePerfSeries(samples);
   // A replayed moment has the sample near it or none: an older one would pass
   // for the state at that moment.
-  const latest: PerformanceSample | undefined = at
-    ? (at.sample ?? undefined)
+  const latest: PerformanceSample | undefined = view
+    ? (sample ?? undefined)
     : samples[samples.length - 1];
   const lastSample = samples[samples.length - 1];
   const fpsValues = samples.map((s) => s.jsFps).filter((f) => f > 0);
@@ -65,14 +70,16 @@ function PerformanceTabBase({
     ? Math.round(fpsValues.reduce((a, b) => a + b, 0) / fpsValues.length)
     : 0;
 
-  if (!latest && !(at && lastSample)) {
+  if (!latest && !(view && lastSample)) {
     return (
       <Text style={styles.empty}>
         {!view
           ? 'Waiting for samples…'
           : view.previous && view.total.performance === 0
             ? 'No performance samples in this saved session.'
-            : 'No performance samples before this moment.'}
+            : !view.previous && !view.present.performance
+              ? 'Performance capture is off.'
+              : 'No performance samples before this moment.'}
       </Text>
     );
   }
@@ -81,10 +88,10 @@ function PerformanceTabBase({
 
   return (
     <View>
-      {at && lastSample && !latest ? (
-        <Text style={styles.empty}>
-          {`No performance sample at this moment. Charts end ${formatSpan(at.t - lastSample.timestamp)} earlier.`}
-        </Text>
+      {t !== undefined && lastSample && !latest ? (
+        <ReplayNote>
+          {`No performance sample at this moment. Charts end ${formatSpan(t - lastSample.timestamp)} earlier.`}
+        </ReplayNote>
       ) : null}
       <Chart
         label="JS FPS"

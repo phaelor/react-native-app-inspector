@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import { AppInspector } from '../src/core';
 import { InspectorModal } from '../src/ui';
 
-const mockRenders = { timeline: 0 };
+const mockRenders = { timeline: 0, network: 0, performance: 0 };
 
 jest.mock('../src/ui/panel/TimelineTab', () => {
   const { Text } =
@@ -13,6 +13,27 @@ jest.mock('../src/ui/panel/TimelineTab', () => {
     TimelineTab: memo(() => {
       mockRenders.timeline += 1;
       return <Text>timeline stub</Text>;
+    }),
+  };
+});
+
+jest.mock('../src/ui/panel/NetworkTab', () => {
+  const { memo } = jest.requireActual<typeof import('react')>('react');
+  return {
+    ...jest.requireActual('../src/ui/panel/NetworkTab'),
+    NetworkTab: memo(() => {
+      mockRenders.network += 1;
+      return null;
+    }),
+  };
+});
+
+jest.mock('../src/ui/panel/PerformanceTab', () => {
+  const { memo } = jest.requireActual<typeof import('react')>('react');
+  return {
+    PerformanceTab: memo(() => {
+      mockRenders.performance += 1;
+      return null;
     }),
   };
 });
@@ -58,6 +79,43 @@ describe('<InspectorModal /> while the cursor moves', () => {
     fireEvent(track, 'responderRelease', touch(395));
     expect(mockRenders.timeline).toBe(afterGrant + 1);
   });
+
+  it.each(['network', 'performance'] as const)(
+    'leaves the %s tab alone while the cursor shows it the same data',
+    (initialTab) => {
+      const t = Date.now();
+      act(() => {
+        AppInspector.getTimeline().add({
+          type: 'lifecycle',
+          label: 'Early',
+          timestamp: t - 9000,
+        });
+        AppInspector.getStore().pushPerformance({
+          timestamp: t - 1000,
+          jsFps: 58,
+          uiFps: 58,
+          jankyFrames: 0,
+          longestFrameMs: 20,
+        });
+      });
+      render(<InspectorModal visible initialTab={initialTab} />);
+      fireEvent.press(screen.getByTestId('inspector-pause-toggle'));
+      const track = screen.getByTestId('inspector-scrubber-track');
+      fireEvent(track, 'layout', {
+        nativeEvent: { layout: { x: 0, y: 0, width: 400, height: 44 } },
+      });
+      const settled = mockRenders[initialTab];
+      const near = { nativeEvent: { pageX: 375, locationX: 375 } };
+      fireEvent(track, 'responderGrant', near);
+      fireEvent(track, 'responderRelease', near);
+      expect(
+        screen.getByTestId('inspector-scrubber-readout', {
+          includeHiddenElements: true,
+        }).props.children,
+      ).toMatch(/^0\.\d s before pause$/);
+      expect(mockRenders[initialTab]).toBe(settled);
+    },
+  );
 
   it('leaves the Timeline alone when only live data changes during a pause', () => {
     act(() => {

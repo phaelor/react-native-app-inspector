@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import type { ReactElement } from 'react';
-import { StyleSheet } from 'react-native';
+import { AccessibilityInfo, Platform, StyleSheet } from 'react-native';
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import type { InspectorState } from '../src/core';
 import { isQuiet, resetQuiet } from '../src/core/quiet';
@@ -146,14 +146,14 @@ describe('ReplayCard', () => {
     expect(screen.queryByText('41')).toBeNull();
   });
 
-  it('steps through events and samples and disables at the ends', () => {
+  it('steps event by event, past the samples, and disables at the ends', () => {
     mount();
     const prev = screen.getByTestId('inspector-scrubber-prev');
     const next = screen.getByTestId('inspector-scrubber-next');
     fireEvent.press(prev);
     expect(readout()).toBe('1.0 s before pause');
     fireEvent.press(prev);
-    expect(readout()).toBe('2.0 s before pause');
+    expect(readout()).toBe('5.0 s before pause');
     fireEvent.press(next);
     expect(readout()).toBe('1.0 s before pause');
     for (let i = 0; i < 6; i++) {
@@ -163,6 +163,81 @@ describe('ReplayCard', () => {
     expect(prev.props.accessibilityState.disabled).toBe(true);
     expect(next.props.accessibilityState.disabled).toBe(false);
     expect(commits.at(-1)).toBe(NOW - 9000);
+  });
+
+  it('steps a second at a time when there are samples but no events', () => {
+    mount(liveState({ performance: [sm(NOW - 8000), sm(NOW - 2500)] }));
+    const prev = screen.getByTestId('inspector-scrubber-prev');
+    fireEvent.press(prev);
+    fireEvent.press(prev);
+    expect(readout()).toBe('2.0 s before pause');
+  });
+
+  describe('for a screen reader', () => {
+    const { OS } = Platform;
+    let said: jest.SpyInstance;
+    const adjust = (actionName: string): void => {
+      fireEvent(
+        screen.getByTestId('inspector-scrubber-track'),
+        'accessibilityAction',
+        { nativeEvent: { actionName } },
+      );
+    };
+    beforeEach(() => {
+      said = jest
+        .spyOn(AccessibilityInfo, 'announceForAccessibility')
+        .mockImplementation(() => undefined);
+    });
+    afterEach(() => {
+      Platform.OS = OS;
+      said.mockRestore();
+    });
+
+    it('says the new position once on Android', () => {
+      Platform.OS = 'android';
+      mount();
+      adjust('decrement');
+      expect(said).toHaveBeenCalledTimes(1);
+      expect(said.mock.calls[0]?.[0]).toMatch(
+        /^1\.0 seconds before pause, .*, c$/,
+      );
+      adjust('increment');
+      adjust('increment');
+      expect(said).toHaveBeenCalledTimes(2);
+    });
+
+    it('leaves it to VoiceOver on iOS', () => {
+      Platform.OS = 'ios';
+      mount();
+      adjust('decrement');
+      expect(said).not.toHaveBeenCalled();
+    });
+
+    it('does not move on a double tap', () => {
+      mount();
+      const track = screen.getByTestId('inspector-scrubber-track');
+      expect(track.props.onAccessibilityTap).toBeDefined();
+      fireEvent(track, 'accessibilityTap');
+      expect(readout()).toBe('At pause');
+    });
+
+    it('reads the position as text when there is no track to speak it', () => {
+      mount(liveState({ timeline: [ev('a', NOW - 600)] }));
+      expect(screen.getByTestId('inspector-scrubber-readout')).toBeTruthy();
+    });
+  });
+
+  it('keeps committing after the clock is set back', () => {
+    mount();
+    const track = screen.getByTestId('inspector-scrubber-track');
+    fireEvent(track, 'responderGrant', touch(xAt(4000)));
+    jest.setSystemTime(NOW - 3_600_000);
+    fireEvent(track, 'responderMove', touch(xAt(3000)));
+    act(() => {
+      jest.advanceTimersByTime(100);
+    });
+    expect(commits).toHaveLength(2);
+    expect(commits[1]).toBeCloseTo(NOW - 3000, -1);
   });
 
   it('moves a step on the increment and decrement actions', () => {

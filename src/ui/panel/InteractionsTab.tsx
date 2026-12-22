@@ -6,6 +6,7 @@ import type { TimelineEvent } from '../../core/types';
 import { Row } from './Row';
 import { usePanelStyles } from './styles';
 import type { Theme } from '../theme';
+import { useScrollToNewest } from '../replay/useScrollToNewest';
 import type { ReplayView } from '../replay/view';
 
 function latencyColor(
@@ -69,6 +70,8 @@ function InteractionsTabBase({
     .filter((e) => query === '' || e.label.toLowerCase().includes(query))
     .reverse();
 
+  const list = useScrollToNewest<TimelineEvent>(view, rows[0]?.id);
+
   const latencies = all.map((e) => e.durationMs ?? 0);
   const avg = latencies.length
     ? Math.round(latencies.reduce((a, b) => a + b, 0) / latencies.length)
@@ -78,6 +81,7 @@ function InteractionsTabBase({
 
   return (
     <FlatList
+      ref={list}
       style={[styles.body, styles.bodyFill]}
       contentContainerStyle={styles.bodyInner}
       data={rows}

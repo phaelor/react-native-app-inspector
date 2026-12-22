@@ -19,6 +19,7 @@ import { CopyButton } from './CopyButton';
 import { usePanelStyles } from './styles';
 import { useSelection, type SelectionProps } from './useSelection';
 import type { Theme } from '../theme';
+import { useScrollToNewest } from '../replay/useScrollToNewest';
 import type { ReplayView } from '../replay/view';
 
 const TYPE_TAG: Record<TimelineEvent['type'], string> = {
@@ -184,6 +185,16 @@ function TimelineTabBase({
     events.some((event) => event.id === id),
   );
 
+  const query = search.trim().toLowerCase();
+  const rows = events
+    .filter((event) => filter === 'all' || event.severity === filter)
+    .filter(
+      (event) => query === '' || event.label.toLowerCase().includes(query),
+    )
+    .reverse();
+
+  const list = useScrollToNewest<TimelineEvent>(view, rows[0]?.id);
+
   const selected = selectedId
     ? events.find((event) => event.id === selectedId)
     : undefined;
@@ -202,20 +213,14 @@ function TimelineTabBase({
     );
   }
 
-  const query = search.trim().toLowerCase();
   const problem = latestProblem(events);
   const correlation = problem
     ? correlateEvents(events, problem, DEFAULT_CORRELATION_WINDOW_MS)
     : null;
-  const rows = events
-    .filter((event) => filter === 'all' || event.severity === filter)
-    .filter(
-      (event) => query === '' || event.label.toLowerCase().includes(query),
-    )
-    .reverse();
 
   return (
     <FlatList
+      ref={list}
       style={[styles.body, styles.bodyFill]}
       contentContainerStyle={styles.bodyInner}
       data={rows}

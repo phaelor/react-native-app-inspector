@@ -280,16 +280,11 @@ function findCrash(events: readonly TimelineEvent[]) {
     : null;
 }
 
-function mergeSorted(lists: ReadonlyArray<readonly number[]>): number[] {
-  return Array.from(new Set(lists.flat().filter(Number.isFinite))).sort(
-    (a, b) => a - b,
-  );
-}
-
 /**
- * Where the scrubber can snap, from the timeline and the performance samples
- * only: network rows are stamped by another clock path and would disagree with
- * "as of t" by the delivery lag.
+ * Where the scrubber can snap and step, from the timeline only: performance
+ * samples come every second and would bury the events, and network rows are
+ * stamped by another clock path that disagrees with "as of t" by the delivery
+ * lag.
  */
 export function replayMarks(data: TrackData): ReplayMarks {
   const { keys } = indexOf(TRACKS.timeline, data.timeline);
@@ -315,11 +310,7 @@ export function replayMarks(data: TrackData): ReplayMarks {
       marks.screens.push(key);
     }
   });
-  marks.steps = mergeSorted(
-    TRACK_LIST.filter((track) => track.kind === 'point').map(
-      (track) => indexOf(track, entriesOf(data, track)).keys,
-    ),
-  );
+  marks.steps = Array.from(new Set(keys.filter(Number.isFinite)));
   return marks;
 }
 

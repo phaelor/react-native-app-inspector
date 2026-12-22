@@ -14,7 +14,9 @@ import { CopyButton } from './CopyButton';
 import { usePanelStyles } from './styles';
 import { useSelection, type SelectionProps } from './useSelection';
 import type { Theme } from '../theme';
-import type { ReplayAt, ReplayView } from '../replay/view';
+import { useScrollToNewest } from '../replay/useScrollToNewest';
+import type { ReplayView } from '../replay/view';
+import { ReplayNote } from './ReplayNote';
 
 /** Entries are recorded on completion, so a missing status means no response. */
 export function isFailedRequest(entry: NetworkLogEntry): boolean {
@@ -118,9 +120,9 @@ function NetworkDetail({
       ) : null}
 
       {saved ? (
-        <Text style={styles.empty}>
+        <ReplayNote>
           Headers and bodies are not saved with a session.
-        </Text>
+        </ReplayNote>
       ) : (
         <>
           <Text style={styles.sectionTitle}>cURL</Text>
@@ -243,11 +245,11 @@ const NO_PENDING: readonly NetworkLogEntry[] = [];
 /** Time since the request started, when it was still running at the moment. */
 function elapsed(
   entry: NetworkLogEntry,
-  at: ReplayAt | undefined,
+  t: number | undefined,
   pending: readonly NetworkLogEntry[],
 ): number | undefined {
-  return at && pending.includes(entry)
-    ? Math.max(0, Math.round(at.t - entry.startedAt))
+  return t !== undefined && pending.includes(entry)
+    ? Math.max(0, Math.round(t - entry.startedAt))
     : undefined;
 }
 
@@ -264,43 +266,26 @@ function NetworkTabBase({
   state,
   search = '',
   view,
-  at,
+  pending = NO_PENDING,
+  t,
   ...selection
 }: {
   state: InspectorState;
   search?: string;
   view?: ReplayView;
-  at?: ReplayAt;
+  /** Requests started by the shown moment and not finished at it. */
+  pending?: readonly NetworkLogEntry[];
+  /** The shown moment; needed only with `pending`. */
+  t?: number;
 } & SelectionProps): ReactElement {
   const { styles } = usePanelStyles();
   const [filter, setFilter] = useState<(typeof FILTERS)[number]['key']>('all');
-  const pending = at?.pending ?? NO_PENDING;
   const [selectedId, setSelectedId] = useSelection(
     selection,
     (id) =>
       state.network.some((e) => e.id === id) ||
       pending.some((e) => e.id === id),
   );
-
-  const selected = selectedId
-    ? (state.network.find((e) => e.id === selectedId) ??
-      pending.find((e) => e.id === selectedId))
-    : undefined;
-  if (selected) {
-    return (
-      <ScrollView
-        style={[styles.body, styles.bodyFill]}
-        contentContainerStyle={styles.bodyInner}
-      >
-        <NetworkDetail
-          entry={selected}
-          onBack={() => setSelectedId(null)}
-          pendingMs={elapsed(selected, at, pending)}
-          saved={view?.previous}
-        />
-      </ScrollView>
-    );
-  }
 
   const query = search.trim().toLowerCase();
   const matches = (e: NetworkLogEntry): boolean =>
@@ -316,8 +301,31 @@ function NetworkTabBase({
     filter === 'all' ? pending.filter(matches).slice().reverse() : NO_PENDING;
   const rows = [...waiting, ...finished];
 
+  const list = useScrollToNewest<NetworkLogEntry>(view, rows[0]?.id);
+
+  const selected = selectedId
+    ? (state.network.find((e) => e.id === selectedId) ??
+      pending.find((e) => e.id === selectedId))
+    : undefined;
+  if (selected) {
+    return (
+      <ScrollView
+        style={[styles.body, styles.bodyFill]}
+        contentContainerStyle={styles.bodyInner}
+      >
+        <NetworkDetail
+          entry={selected}
+          onBack={() => setSelectedId(null)}
+          pendingMs={elapsed(selected, t, pending)}
+          saved={view?.previous}
+        />
+      </ScrollView>
+    );
+  }
+
   return (
     <FlatList
+      ref={list}
       style={[styles.body, styles.bodyFill]}
       contentContainerStyle={styles.bodyInner}
       data={rows}
@@ -326,7 +334,7 @@ function NetworkTabBase({
         <NetworkRow
           entry={item}
           onPress={() => setSelectedId(item.id)}
-          pendingMs={elapsed(item, at, pending)}
+          pendingMs={elapsed(item, t, pending)}
         />
       )}
       initialNumToRender={20}
@@ -365,7 +373,9 @@ function NetworkTabBase({
               ? 'No requests captured yet. `fetch` and XMLHttpRequest are logged automatically.'
               : view.previous && view.total.network === 0
                 ? 'No network requests in this saved session. Finished requests are on the Timeline tab.'
-                : 'No requests before this moment.'
+                : !view.previous && !view.present.network
+                  ? 'Network capture is off.'
+                  : 'No requests before this moment.'
             : filter === 'failed' && query === ''
               ? 'No failed requests.'
               : 'No requests match this search.'}

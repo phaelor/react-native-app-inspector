@@ -506,7 +506,7 @@ export function makePanelStyles(t: Theme) {
       fontSize: 11,
       fontWeight: '700',
       fontVariant: ['tabular-nums'],
-      width: 30,
+      minWidth: 30,
       textAlign: 'right',
     },
     copyBtn: {

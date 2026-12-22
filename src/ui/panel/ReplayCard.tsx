@@ -2,6 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { ComponentRef, ReactElement } from 'react';
 import {
   Keyboard,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -11,7 +12,11 @@ import {
   type LayoutChangeEvent,
 } from 'react-native';
 import { markQuiet } from '../../core/quiet';
-import { stateAt, type ReplayMarks } from '../../core/stateAt';
+import {
+  stateAt,
+  type ReplayMarks,
+  type ReplayState,
+} from '../../core/stateAt';
 import {
   DRAG_THRESHOLD,
   RAIL_INSET,
@@ -28,6 +33,7 @@ import {
   spokenReadout,
 } from '../replay/format';
 import type { Replay } from '../replay/useReplay';
+import { announce } from '../announce';
 import { markInspectorUiRender } from '../uiRenderMark';
 import { StatusStrip } from './StatusStrip';
 import { usePanelStyles } from './styles';
@@ -134,7 +140,11 @@ export function ReplayCard({
       clearTimeout(pending.current);
       pending.current = null;
     }
-    const wait = COMMIT_EVERY_MS - (Date.now() - lastCommit.current);
+    // Capped, or a clock set back would hold the tabs until it catches up.
+    const wait = Math.min(
+      COMMIT_EVERY_MS,
+      COMMIT_EVERY_MS - (Date.now() - lastCommit.current),
+    );
     if (now || wait <= 0) {
       send(value);
       return;
@@ -168,23 +178,29 @@ export function ReplayCard({
     [t, replay.t, replay.at, source],
   );
   const { descriptor } = source;
-  const screen = at.screen;
-  const events = at.state.timeline;
-  const last = events[events.length - 1];
-  const eventLabel = last && t - last.timestamp < 50 ? last.label : null;
+  const spokenAt = (value: number, { screen, state }: ReplayState): string => {
+    const last = state.timeline[state.timeline.length - 1];
+    const label = last && value - last.timestamp < 50 ? last.label : null;
+    return spokenReadout(descriptor, value, range.end, screen, label);
+  };
 
-  const step = (dir: -1 | 1): void => {
+  const step = (dir: -1 | 1): number | null => {
     const target = stepTarget(dir, current.current, marks.steps, range);
     if (target !== null) {
       moveTo(target, true);
     }
+    return target;
   };
 
   const onAction = (e: AccessibilityActionEvent): void => {
-    if (e.nativeEvent.actionName === 'increment') {
-      step(1);
-    } else if (e.nativeEvent.actionName === 'decrement') {
-      step(-1);
+    const { actionName } = e.nativeEvent;
+    if (actionName !== 'increment' && actionName !== 'decrement') {
+      return;
+    }
+    const target = step(actionName === 'increment' ? 1 : -1);
+    // VoiceOver reads the new value by itself; TalkBack does not for a text one.
+    if (target !== null && Platform.OS === 'android') {
+      announce(spokenAt(target, stateAt(target, source.data)));
     }
   };
 
@@ -201,8 +217,9 @@ export function ReplayCard({
       <StatusStrip latest={at.sample ?? undefined} />
       <View style={styles.replayDivider} />
       <View
-        accessibilityElementsHidden
-        importantForAccessibility="no-hide-descendants"
+        // The track speaks the position; without one the text is all there is.
+        accessibilityElementsHidden={scrubbable}
+        importantForAccessibility={scrubbable ? 'no-hide-descendants' : 'auto'}
       >
         <Text
           testID="inspector-scrubber-readout"
@@ -218,7 +235,7 @@ export function ReplayCard({
           numberOfLines={1}
           maxFontSizeMultiplier={1.3}
         >
-          {secondaryReadout(t, screen)}
+          {secondaryReadout(t, at.screen)}
         </Text>
       </View>
       {scrubbable ? (
@@ -248,14 +265,15 @@ export function ReplayCard({
             accessible
             accessibilityRole="adjustable"
             accessibilityLabel="Replay position"
-            accessibilityValue={{
-              text: spokenReadout(descriptor, t, range.end, screen, eventLabel),
-            }}
+            accessibilityValue={{ text: spokenAt(t, at) }}
             accessibilityActions={[
               { name: 'increment' },
               { name: 'decrement' },
             ]}
             onAccessibilityAction={onAction}
+            // Without a handler VoiceOver's double tap touches the middle of
+            // the track and moves the cursor there.
+            onAccessibilityTap={() => undefined}
             hitSlop={{ top: 8, bottom: 4 }}
             style={styles.replayTrack}
             onLayout={onLayout}
