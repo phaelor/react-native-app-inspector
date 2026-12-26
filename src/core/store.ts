@@ -4,6 +4,7 @@ import type {
   DeviceInfoSnapshot,
   NetworkLogEntry,
   PerformanceSample,
+  PushLogEntry,
   RenderStat,
   ScreenProfile,
   StartupTimings,
@@ -21,9 +22,12 @@ export interface InspectorState {
   timeline: TimelineEvent[];
   screens: ScreenProfile[];
   logs?: ConsoleLogEntry[];
+  pushes?: PushLogEntry[];
 }
 
 type Listener = (state: InspectorState) => void;
+
+const MAX_PUSHES = 100;
 
 function emptyState(): InspectorState {
   return {
@@ -36,6 +40,7 @@ function emptyState(): InspectorState {
     timeline: [],
     screens: [],
     logs: [],
+    pushes: [],
   };
 }
 
@@ -121,6 +126,16 @@ export class InspectorStore {
 
   clearLogs(): void {
     this.state = { ...this.state, logs: [] };
+    this.emit();
+  }
+
+  pushNotification(entry: PushLogEntry): void {
+    const merged = (this.state.pushes ?? []).concat(entry);
+    const cap = Math.min(MAX_PUSHES, this.maxEntries);
+    this.state = {
+      ...this.state,
+      pushes: merged.length > cap ? merged.slice(merged.length - cap) : merged,
+    };
     this.emit();
   }
 

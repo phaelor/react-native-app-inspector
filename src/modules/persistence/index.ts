@@ -42,6 +42,7 @@ interface Written {
   events: SessionInput['events'];
   network: SessionInput['network'];
   logs: SessionInput['logs'];
+  pushes: SessionInput['pushes'];
   startup: SessionInput['startup'];
   device: SessionInput['device'];
   performance: SessionInput['performance'];
@@ -52,6 +53,7 @@ function coverage(input: SessionInput): Written {
     events: input.events,
     network: input.network,
     logs: input.logs,
+    pushes: input.pushes,
     startup: input.startup,
     device: input.device,
     performance: input.performance,
@@ -63,6 +65,7 @@ function sameContent(a: Written, b: Written): boolean {
     a.events === b.events &&
     a.network === b.network &&
     a.logs === b.logs &&
+    a.pushes === b.pushes &&
     a.startup === b.startup &&
     a.device === b.device
   );

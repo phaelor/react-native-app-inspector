@@ -3,6 +3,7 @@ import type {
   DeviceInfoSnapshot,
   NetworkLogEntry,
   PerformanceSample,
+  PushLogEntry,
   ScreenProblem,
   ScreenProfile,
   StartupMark,
@@ -55,6 +56,7 @@ export interface PersistedSession {
   performance?: PerformanceSample[];
   network?: NetworkLogEntry[];
   logs?: ConsoleLogEntry[];
+  pushes?: PushLogEntry[];
   screens?: ScreenProfile[];
   device?: DeviceInfoSnapshot;
   startup?: StartupTimings;
@@ -75,6 +77,7 @@ export interface ParsedSession {
   performance?: PerformanceSample[];
   network?: NetworkLogEntry[];
   logs?: ConsoleLogEntry[];
+  pushes?: PushLogEntry[];
   screens?: ScreenProfile[];
   device?: DeviceInfoSnapshot;
   startup?: StartupTimings;
@@ -88,6 +91,7 @@ export interface SessionInput {
   performance?: readonly PerformanceSample[];
   network?: readonly NetworkLogEntry[];
   logs?: readonly ConsoleLogEntry[];
+  pushes?: readonly PushLogEntry[];
   screens?: readonly ScreenProfile[];
   startup?: StartupTimings;
   device?: DeviceInfoSnapshot | null;
@@ -98,7 +102,8 @@ export function isEmptySession(input: SessionInput): boolean {
     input.events.length === 0 &&
     !input.performance?.length &&
     !input.network?.length &&
-    !input.logs?.length
+    !input.logs?.length &&
+    !input.pushes?.length
   );
 }
 
@@ -538,6 +543,7 @@ export function parseSession(raw: string): ParsedSession | null {
   parsed.performance = parseList(TRACKS.performance, value.performance);
   parsed.network = parseList(TRACKS.network, value.network);
   parsed.logs = parseList(TRACKS.logs, value.logs);
+  parsed.pushes = parseList(TRACKS.pushes, value.pushes);
   parsed.screens = parseFixed(value.screens, SCREENS_CAP, sanitizeScreen);
   parsed.startup = sanitizeStartup(value.startup) ?? undefined;
   parsed.device = sanitizeDevice(value.device) ?? undefined;
@@ -565,6 +571,7 @@ export function toPersistedSession(parsed: ParsedSession): PersistedSession {
     performance: parsed.performance?.slice(),
     network: parsed.network?.slice(),
     logs: parsed.logs?.slice(),
+    pushes: parsed.pushes?.slice(),
     screens: parsed.screens?.slice(),
     device: parsed.device,
     startup: parsed.startup,

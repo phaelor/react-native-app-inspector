@@ -4,6 +4,7 @@ import type {
   NetworkGraphqlInfo,
   NetworkLogEntry,
   PerformanceSample,
+  PushLogEntry,
   TimelineEvent,
   TimelineEventType,
   TimelineSeverity,
@@ -18,8 +19,11 @@ import {
   redactText,
   scrubPersistedUrl,
 } from '../modules/network/redact';
+import { toPushAppState, toPushEvent } from '../modules/push';
+import { cleanText, savedDataKeys } from '../modules/push/redact';
 
-export type TrackKey = 'timeline' | 'performance' | 'network' | 'logs';
+export type TrackKey =
+  'timeline' | 'performance' | 'network' | 'logs' | 'pushes';
 
 /** The entries of every track, in insertion order. */
 export type TrackData = {
@@ -27,12 +31,13 @@ export type TrackData = {
   performance: PerformanceSample[];
   network: NetworkLogEntry[];
   logs: ConsoleLogEntry[];
+  pushes: PushLogEntry[];
 };
 
 export interface TrackSpec<T> {
   key: TrackKey;
   /** Top-level array in the saved session. */
-  field: 'events' | 'performance' | 'network' | 'logs';
+  field: 'events' | 'performance' | 'network' | 'logs' | 'pushes';
   /** Start of the entry, epoch ms. */
   time(entry: T): number;
   /** When the entry joins the record, epoch ms: its end for a span. */
@@ -411,6 +416,58 @@ function shrinkNetwork(entry: NetworkLogEntry): NetworkLogEntry {
   return rest;
 }
 
+const MAX_PUSH_SOURCE = 60;
+/** The largest time a `Date` can hold. */
+const MAX_DATE_MS = 8.64e15;
+
+function toCount(value: unknown): number {
+  return isFiniteNumber(value) && value > 0 ? Math.floor(value) : 0;
+}
+
+/**
+ * An allowlist: title, body, data values and the message id are never written
+ * to disk, only what shows that a notification came and how big it was.
+ */
+function sanitizePush(raw: unknown): PushLogEntry | null {
+  if (
+    !isRecord(raw) ||
+    typeof raw.id !== 'string' ||
+    !isFiniteNumber(raw.seq) ||
+    !isFiniteNumber(raw.timestamp)
+  ) {
+    return null;
+  }
+  const event = toPushEvent(raw.event);
+  if (!event) {
+    return null;
+  }
+  const entry: PushLogEntry = {
+    id: raw.id.slice(0, 64),
+    seq: raw.seq,
+    timestamp: raw.timestamp,
+    event,
+    dataKeys: savedDataKeys(raw.dataKeys),
+    dataKeyCount: toCount(raw.dataKeyCount),
+    payloadChars: toCount(raw.payloadChars),
+    truncated: raw.truncated === true,
+  };
+  const appState = toPushAppState(raw.appState);
+  if (appState) {
+    entry.appState = appState;
+  }
+  const source = cleanText(raw.source, MAX_PUSH_SOURCE).text;
+  if (source) {
+    entry.source = source;
+  }
+  if (typeof raw.screen === 'string') {
+    entry.screen = redactText(raw.screen.slice(0, 128));
+  }
+  if (isFiniteNumber(raw.sentAt) && Math.abs(raw.sentAt) <= MAX_DATE_MS) {
+    entry.sentAt = raw.sentAt;
+  }
+  return entry;
+}
+
 const timeline = defineTrack<TimelineEvent>({
   key: 'timeline',
   field: 'events',
@@ -458,13 +515,25 @@ const logs = defineTrack<ConsoleLogEntry>({
   sanitize: sanitizeLog,
 });
 
+const pushes = defineTrack<PushLogEntry>({
+  key: 'pushes',
+  field: 'pushes',
+  time: (entry) => entry.timestamp,
+  end: (entry) => entry.timestamp,
+  cap: 50,
+  maxEntryChars: 768,
+  weight: 1,
+  sanitize: sanitizePush,
+  shrink: (entry) => ({ ...entry, dataKeys: [] }),
+});
+
 /**
  * Every buffer that is saved and replayed. A new buffer is one row here and
  * one optional top-level array in the saved session. The screen profiles,
  * startup marks and device snapshot are fixed-budget slices of the saved
  * session, not tracks.
  */
-export const TRACKS = { timeline, performance, network, logs };
+export const TRACKS = { timeline, performance, network, logs, pushes };
 
 /** The same rows as a list, for code that treats every track alike. */
 export const TRACK_LIST: ReadonlyArray<Track<unknown>> = [
@@ -472,4 +541,5 @@ export const TRACK_LIST: ReadonlyArray<Track<unknown>> = [
   performance,
   network,
   logs,
+  pushes,
 ];

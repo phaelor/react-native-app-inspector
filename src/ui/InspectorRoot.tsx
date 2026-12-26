@@ -138,9 +138,11 @@ export function InspectorRoot({
       AppInspector.notifyAppState(state);
     });
     // Launched into the background (silent push, background fetch). 'inactive'
-    // is skipped: a normal iOS launch passes through it.
-    if (AppState.currentState === 'background') {
-      AppInspector.notifyAppState('background');
+    // is skipped: a normal iOS launch passes through it. No 'change' event
+    // follows an app that is already 'active', so that is forwarded too.
+    const current = AppState.currentState;
+    if (current === 'background' || current === 'active') {
+      AppInspector.notifyAppState(current);
     }
     return () => sub.remove();
   }, [enabled]);

@@ -668,6 +668,21 @@ export function makePanelStyles(t: Theme) {
       fontSize: 12,
       lineHeight: 16,
     },
+    // Push tab rows
+    pushMain: {
+      flex: 1,
+      gap: 4,
+    },
+    pushTitle: {
+      color: t.text,
+      fontSize: 12,
+      lineHeight: 16,
+    },
+    pushChips: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 6,
+    },
     logsToolbar: {
       flexDirection: 'row',
       flexWrap: 'wrap',

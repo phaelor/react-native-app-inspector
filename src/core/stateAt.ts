@@ -329,6 +329,7 @@ export function sessionSource(parsed: ParsedSession): ReplaySource {
     performance: parsed.performance ?? [],
     network: parsed.network ?? [],
     logs: parsed.logs ?? [],
+    pushes: parsed.pushes ?? [],
   };
   return {
     data,
@@ -344,6 +345,7 @@ export function sessionSource(parsed: ParsedSession): ReplaySource {
         performance: parsed.performance !== undefined,
         network: parsed.network !== undefined,
         logs: parsed.logs !== undefined,
+        pushes: parsed.pushes !== undefined,
         screens: parsed.screens !== undefined,
         startup: parsed.startup !== undefined,
         device: parsed.device !== undefined,
@@ -369,6 +371,7 @@ export function replaySourceFromState(
     performance: state.performance,
     network: state.network,
     logs: state.logs ?? [],
+    pushes: state.pushes ?? [],
   };
   return {
     data,
@@ -382,6 +385,7 @@ export function replaySourceFromState(
         performance: modules.performance,
         network: modules.network,
         logs: modules.logs,
+        pushes: true,
         screens: modules.slowScreens,
         startup: true,
         device: state.device !== null,

@@ -460,6 +460,27 @@ describe('session persistence through the controller', () => {
       expect(adapter.setItem).toHaveBeenCalledTimes(2);
     });
 
+    it('saves a push reported after the app left the foreground', async () => {
+      const adapter = await started();
+      AppInspector.trackAction('tap');
+      AppInspector.notifyAppState('background');
+      adapter.setItem.mockClear();
+      AppInspector.trackPush({ source: 'firebase' });
+      expect(adapter.setItem).toHaveBeenCalledTimes(1);
+      expect(lastWritten(adapter)).toMatchObject({
+        reason: 'background',
+        pushes: [{ source: 'firebase' }],
+      });
+    });
+
+    it('does not save for a push while the app is in front', async () => {
+      const adapter = await started();
+      AppInspector.trackPush({});
+      AppInspector.notifyAppState('active');
+      AppInspector.trackPush({});
+      expect(adapter.setItem).not.toHaveBeenCalled();
+    });
+
     it('does not save when the app becomes active', async () => {
       const adapter = await started();
       AppInspector.trackAction('tap');
@@ -1018,6 +1039,7 @@ describe('SessionPersistence', () => {
       network: NonNullable<SessionInput['network']>;
       performance: NonNullable<SessionInput['performance']>;
       logs: NonNullable<SessionInput['logs']>;
+      pushes: NonNullable<SessionInput['pushes']>;
       startup: StartupTimings;
       device: DeviceInfoSnapshot | null;
     }
@@ -1032,6 +1054,7 @@ describe('SessionPersistence', () => {
         network: [],
         performance: [],
         logs: [],
+        pushes: [],
         startup: { marks: [] },
         device: null,
       };
@@ -1043,6 +1066,7 @@ describe('SessionPersistence', () => {
           network: src.network,
           performance: src.performance,
           logs: src.logs,
+          pushes: src.pushes,
           startup: src.startup,
           device: src.device,
         }),
@@ -1066,6 +1090,24 @@ describe('SessionPersistence', () => {
           src.logs = [
             ...src.logs,
             { id: 'l1', seq: 1, timestamp: 1, level: 'warn', message: 'w' },
+          ];
+        },
+      ],
+      [
+        'pushes',
+        (src) => {
+          src.pushes = [
+            ...src.pushes,
+            {
+              id: 'p1',
+              seq: 1,
+              timestamp: 1,
+              event: 'received',
+              dataKeys: [],
+              dataKeyCount: 0,
+              payloadChars: 0,
+              truncated: false,
+            },
           ];
         },
       ],

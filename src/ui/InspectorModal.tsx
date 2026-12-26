@@ -30,6 +30,7 @@ import { TimelineTab } from './panel/TimelineTab';
 import { NetworkTab, isFailedRequest } from './panel/NetworkTab';
 import { LogsTab } from './panel/LogsTab';
 import { EMPTY_LOGS, countProblems } from './panel/logsView';
+import { PushTab } from './panel/PushTab';
 import { InteractionsTab } from './panel/InteractionsTab';
 import { PerformanceTab } from './panel/PerformanceTab';
 import { ScreensTab } from './panel/ScreensTab';
@@ -48,6 +49,7 @@ type Tab =
   | 'interactions'
   | 'performance'
   | 'screens'
+  | 'push'
   | 'storage'
   | 'startup'
   | 'settings';
@@ -59,6 +61,7 @@ const TABS: Array<{ key: Tab; label: string; searchPlaceholder?: string }> = [
   { key: 'interactions', label: 'Taps', searchPlaceholder: 'Search taps…' },
   { key: 'performance', label: 'Perf' },
   { key: 'screens', label: 'Screens' },
+  { key: 'push', label: 'Push' },
   { key: 'storage', label: 'Storage', searchPlaceholder: 'Search keys…' },
   { key: 'startup', label: 'Startup' },
   { key: 'settings', label: 'Settings' },
@@ -72,6 +75,7 @@ const TAB_REPLAY: Record<Tab, 'asOf' | 'session' | 'live'> = {
   interactions: 'asOf',
   performance: 'asOf',
   screens: 'session',
+  push: 'asOf',
   storage: 'live',
   startup: 'session',
   settings: 'live',
@@ -106,6 +110,11 @@ function replayNote(
       ? 'Only warnings and errors are saved with their text.'
       : null;
   }
+  if (tab === 'push') {
+    return mode === 'previous' && saved?.present.pushes
+      ? 'Notifications are saved without title, body and data.'
+      : null;
+  }
   if (TAB_REPLAY[tab] === 'live') {
     return 'Live data: read from the device now, not from the selected moment.';
   }
@@ -131,6 +140,7 @@ const LIST_TABS: ReadonlyArray<Tab> = [
   'network',
   'logs',
   'interactions',
+  'push',
   'storage',
 ];
 
@@ -380,6 +390,7 @@ export function InspectorModal({
           network: source.data.network.length,
           performance: source.data.performance.length,
           logs: source.data.logs.length,
+          pushes: source.data.pushes.length,
         },
       },
     [source, mode],
@@ -450,7 +461,8 @@ export function InspectorModal({
     }
   };
 
-  const searchable = LIST_TABS.includes(tab) && detailId === null;
+  const searchable =
+    LIST_TABS.includes(tab) && tab !== 'push' && detailId === null;
   const note = replayNote(tab, mode, saved);
   const showBanner =
     mode === 'live' &&
@@ -661,6 +673,14 @@ export function InspectorModal({
         )}
         {tab === 'interactions' && (
           <InteractionsTab state={state} search={search} view={view} />
+        )}
+        {tab === 'push' && (
+          <PushTab
+            state={state}
+            view={view}
+            selectedId={detailId}
+            onSelect={setDetailId}
+          />
         )}
         {tab === 'storage' && (
           <StorageTab

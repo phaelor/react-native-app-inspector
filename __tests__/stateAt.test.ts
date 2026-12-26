@@ -80,7 +80,14 @@ function rq(
 }
 
 function data(patch: Partial<TrackData> = {}): TrackData {
-  return { timeline: [], performance: [], network: [], logs: [], ...patch };
+  return {
+    timeline: [],
+    performance: [],
+    network: [],
+    logs: [],
+    pushes: [],
+    ...patch,
+  };
 }
 
 const ids = (list: ReadonlyArray<{ id: string }>) => list.map((e) => e.id);
@@ -93,6 +100,7 @@ describe('stateAt: empty and absent', () => {
       performance: [],
       network: [],
       logs: [],
+      pushes: [],
     });
     expect(result.inFlightIds.size).toBe(0);
     expect(result.screen).toBeNull();
@@ -524,6 +532,7 @@ describe('sessionSource', () => {
       performance: false,
       network: false,
       logs: false,
+      pushes: false,
       screens: false,
       startup: false,
       device: false,
@@ -573,6 +582,7 @@ describe('sessionSource', () => {
       performance: true,
       network: true,
       logs: true,
+      pushes: true,
       screens: true,
       startup: true,
       device: false,
@@ -627,6 +637,7 @@ describe('sessionSource', () => {
       performance: true,
       network: true,
       logs: false,
+      pushes: false,
       screens: true,
       startup: true,
       device: true,

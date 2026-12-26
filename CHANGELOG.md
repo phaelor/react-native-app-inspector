@@ -14,9 +14,9 @@
   the background save; AsyncStorage may not finish it before the app is
   suspended.
 - **Session replay: Pause becomes a scrubber over the session.** Drag a
-  track or step between events, and the Timeline, Network, Logs, Taps
-  and Perf tabs show the state at that moment, with requests still in flight marked
-  `pending`. **Settings → Previous session** opens the saved session in the
+  track or step between events, and the Timeline, Network, Logs, Taps, Push
+  and Perf tabs show the state at that moment, with requests still in flight
+  marked `pending`. **Settings → Previous session** opens the saved session in the
   same scrubber, and the Timeline offers it after a crash, so the seconds
   before it can be scrubbed. A saved session has no bodies, headers or cURL
   and does not record a request still pending when the app died; a 0.3.x
@@ -57,6 +57,15 @@
   too late for the timeline). The saved session keeps the operation (names
   and counts only, no query, variables or error text) and drops the query
   string of the saved URL.
+- **Push tab and `trackPush` for notification debugging.** Report a
+  notification from your handlers and the panel shows it as received, opened
+  or dismissed, with title, body and data, redacted and bounded, plus one
+  Timeline line. `initialTab="push"` opens it first. The README has recipes
+  for React Native Firebase, Notifee and Expo.
+- **Saved sessions keep push metadata without text.** `PersistedSession.pushes`
+  holds the last 50: event, app state, source, screen, times, sizes and
+  filtered data key names. Title, body, data values and the message id are
+  never written.
 
 ### Changed
 

@@ -69,6 +69,7 @@ function previousBase(parsed: ParsedSession): InspectorState {
     timeline: parsed.events,
     screens: parsed.screens ?? [],
     logs: parsed.logs ?? [],
+    pushes: parsed.pushes ?? [],
   };
 }
 
@@ -166,12 +167,13 @@ export function useReplay(
   const performance = slices?.performance;
   const network = slices?.network;
   const logs = slices?.logs;
+  const pushes = slices?.pushes;
   const state = useMemo(
     () =>
-      frame && timeline && performance && network && logs
-        ? { ...frame.base, timeline, performance, network, logs }
+      frame && timeline && performance && network && logs && pushes
+        ? { ...frame.base, timeline, performance, network, logs, pushes }
         : null,
-    [frame, timeline, performance, network, logs],
+    [frame, timeline, performance, network, logs, pushes],
   );
   const replay = useMemo<Replay | null>(
     () => (frame && at ? { ...frame, t, at } : null),

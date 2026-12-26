@@ -268,7 +268,7 @@ describe('<InspectorRoot />', () => {
           <Text>app</Text>
         </InspectorRoot>,
       );
-      expect(notify).not.toHaveBeenCalled();
+      notify.mockClear();
       emit('inactive');
       emit('background');
       emit('active');
@@ -323,8 +323,23 @@ describe('<InspectorRoot />', () => {
       expect(notify.mock.calls).toEqual([['background']]);
     });
 
-    it.each<AppStateStatus>(['inactive', 'unknown', 'active'])(
-      'does not pause at mount for %s',
+    it('knows at mount that the app is already in front', () => {
+      const notify = jest.spyOn(AppInspector, 'notifyAppState');
+      captureAppState('active');
+      render(
+        <InspectorRoot>
+          <Text>app</Text>
+        </InspectorRoot>,
+      );
+      expect(notify.mock.calls).toEqual([['active']]);
+      AppInspector.trackPush({});
+      expect(AppInspector.getState().pushes?.at(-1)?.appState).toBe(
+        'foreground',
+      );
+    });
+
+    it.each<AppStateStatus>(['inactive', 'unknown'])(
+      'forwards nothing at mount for %s',
       (state) => {
         const notify = jest.spyOn(AppInspector, 'notifyAppState');
         captureAppState(state);

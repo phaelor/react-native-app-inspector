@@ -9,6 +9,8 @@ import type {
   NetworkLogEntry,
   PerformanceSample,
   PersistenceAdapter,
+  PushInput,
+  PushLogEntry,
   TimelineCorrelation,
   TimelineEvent,
 } from './types';
@@ -34,6 +36,7 @@ import {
 import { ActionLogger } from '../modules/actions';
 import { ErrorTracker } from '../modules/errors';
 import { ConsoleLogger } from '../modules/console';
+import { PushLogger } from '../modules/push';
 import {
   SessionPersistence,
   toPersistedSession,
@@ -62,6 +65,12 @@ const FPS_DROP_THRESHOLD = 45;
 const FPS_HEALTHY = 50;
 /** Memory jump (MB) that lands on the timeline. */
 const MEMORY_JUMP_MB = 50;
+
+const PUSH_LABELS: Record<PushLogEntry['event'], string> = {
+  received: 'Push received',
+  opened: 'Push opened',
+  dismissed: 'Push dismissed',
+};
 
 /** Detect an FPS drop on either the JS or UI thread between two samples. */
 function detectFpsDrop(
@@ -227,6 +236,23 @@ class AppInspectorController {
     getScreen: () => this.timeline.getCurrentScreen(),
     getCapacity: () => this.config.maxEntries,
   });
+  private lastAppState: string | null = null;
+  private readonly pushLogger = new PushLogger({
+    onEntry: (entry) => {
+      this.store.pushNotification(entry);
+      // Label only: nothing from the notification reaches the timeline.
+      this.timeline.trackLifecycle(PUSH_LABELS[entry.event]);
+      // The save made on leaving the foreground is past, and the checkpoint
+      // timer may not run again before the process is killed.
+      if (this.lastAppState !== null && this.lastAppState !== 'active') {
+        void this.save('background');
+      }
+    },
+    getScreen: () => this.timeline.getCurrentScreen(),
+    // Only `active` is certain: `inactive` or no change yet stays unset.
+    getAppState: () =>
+      this.lastAppState === 'active' ? 'foreground' : undefined,
+  });
   private readonly appStateListeners = new Set<(state: string) => void>();
   private unsubscribeLogsFlush: (() => void) | null = null;
 
@@ -313,6 +339,7 @@ class AppInspectorController {
       performance: modules.performance ? state.performance : undefined,
       network: modules.network ? state.network : undefined,
       logs: modules.logs ? state.logs : undefined,
+      pushes: state.pushes,
       screens: modules.slowScreens ? state.screens : undefined,
       startup: state.startup,
       device: state.device,
@@ -515,6 +542,7 @@ class AppInspectorController {
 
   /** @internal Forwarded by `InspectorRoot` for every AppState change. */
   notifyAppState(state: string): void {
+    this.lastAppState = state;
     for (const listener of [...this.appStateListeners]) {
       try {
         listener(state);
@@ -556,6 +584,7 @@ class AppInspectorController {
     this.consoleLogger.stop();
     void this.save('stop');
     this.persistence?.stopCheckpoints();
+    this.lastAppState = null;
     this.running = false;
   }
 
@@ -691,6 +720,18 @@ class AppInspectorController {
     });
   }
 
+  /**
+   * Record a notification the app received, opened or dismissed. Ignored
+   * while the inspector is not running; never throws.
+   */
+  trackPush(input: PushInput): void {
+    // First, so that a stopped inspector reads nothing from `input`.
+    if (!this.running) {
+      return;
+    }
+    this.pushLogger.record(input);
+  }
+
   /** Push a network entry into both the store buffer and the timeline. */
   private recordNetwork(captured: NetworkLogEntry): void {
     const graphql = this.config.network.captureBodies
@@ -759,6 +800,7 @@ class AppInspectorController {
       timeline: [...state.timeline],
       screens: [...state.screens],
       logs: [...(state.logs ?? [])],
+      pushes: [...(state.pushes ?? [])],
       exportedAt: Date.now(),
     };
   }

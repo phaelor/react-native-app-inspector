@@ -11,5 +11,6 @@ export interface ReplayView {
     network: number;
     performance: number;
     logs: number;
+    pushes: number;
   };
 }

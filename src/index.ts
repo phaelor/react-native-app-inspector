@@ -99,6 +99,8 @@ export type {
   ActionLogEntry,
   ConsoleLevel,
   ConsoleLogEntry,
+  PushInput,
+  PushLogEntry,
   DeviceInfoSnapshot,
   NativeNetworkEvent,
   PerformanceSample,

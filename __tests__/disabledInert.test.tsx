@@ -13,7 +13,12 @@ interface CapturePoint {
   name: string;
   feed: () => void;
   retained: () => unknown[];
+  /** Calls `feed` makes to each console method. */
+  consoleCalls: number;
 }
+
+/** Reads of the notification handed to `trackPush`. */
+const pushReads: string[] = [];
 
 const CAPTURE_POINTS: CapturePoint[] = [
   {
@@ -26,6 +31,23 @@ const CAPTURE_POINTS: CapturePoint[] = [
       console.error('e');
     },
     retained: () => AppInspector.getSnapshot().logs ?? [],
+    consoleCalls: 1,
+  },
+  {
+    name: 'push notifications',
+    feed: () => {
+      AppInspector.trackPush({
+        get title() {
+          pushReads.push('title');
+          return 't';
+        },
+      });
+    },
+    retained: () => [
+      ...(AppInspector.getSnapshot().pushes ?? []),
+      ...pushReads,
+    ],
+    consoleCalls: 0,
   },
 ];
 
@@ -62,7 +84,9 @@ describe('a disabled InspectorRoot', () => {
         jest.advanceTimersByTime(2000);
       });
       expect(point.retained()).toEqual([]);
-      expect(spies.every((spy) => spy.mock.calls.length === 1)).toBe(true);
+      for (const spy of spies) {
+        expect(spy).toHaveBeenCalledTimes(point.consoleCalls);
+      }
       spies.forEach((spy) => spy.mockRestore());
 
       unmount();

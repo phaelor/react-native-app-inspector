@@ -62,13 +62,15 @@ badge** floats over the app, and tapping it opens the panel.
 | **Taps** | Tap→response latency for **every pressable**, automatically — labels from `testID` / text, timing from the native touch timestamp to the next presented frame. RAIL-coded: <100 ms good, >300 ms sluggish. |
 | **Perf** | Live JS & UI-thread FPS, CPU, RSS memory, JS heap, jank — plus per-component render stats (count, avg, worst) in development builds. |
 | **Screens** | Per-screen score **0–100** with the concrete problems: slow load, FPS drops, slow renders (development builds), memory growth, slow requests, slow taps. |
+| **Push** | Notifications your handlers report with [`trackPush`](#push-log): received, opened and dismissed, with title, body and data. |
 | **Storage** | Key/value browser for AsyncStorage / MMKV / anything: search, pretty-printed JSON, edit, delete, clear. |
 | **Startup** | Time-to-interactive and custom marks (`AppInspector.mark('cache-ready')`). |
 | **Settings** | Pause live updates, open the previous session, share the session (native share sheet), clear, hide the badge. |
 
 Everything above is captured automatically — network, errors (`console.error`
 / uncaught), FPS/CPU/memory, renders, taps. You only add calls for what the
-library can't see: custom actions and non-React-Navigation screen changes.
+library can't see: custom actions, push notifications and non-React-Navigation
+screen changes.
 
 ## Configuration
 
@@ -82,7 +84,7 @@ All props are optional:
   storages={[mmkvAdapter(kv)]} // extra stores for the Storage tab
   badge={true}                 // floating FPS badge (drag to any corner)
   badgeCorner="bottom-left"
-  initialTab="timeline"
+  initialTab="timeline"        // or 'network', 'logs', 'push', …
   autoCaptureTaps={true}
   profileRoot={true}           // root render profiler (id "App")
   modules={{ network: true, errors: true, logs: true, performance: true, slowScreens: true }}
@@ -179,6 +181,168 @@ and the device log are unchanged. While `modules.errors` is on, `warn` and
 - **Off:** `modules={{ logs: false }}` stops the Logs capture. `console.warn`
   and `console.error` stay wrapped while `modules.errors` is on, for the
   Timeline.
+
+## Push log
+
+The library cannot see notifications by itself (no native hooks, no extra
+dependency), so report them from your own handlers. Each call adds one row to
+the Push tab and a "Push received / opened / dismissed" line to the Timeline:
+
+```ts
+AppInspector.trackPush({
+  title: 'Order shipped',
+  body: 'Your order is on the way',
+  data: { orderId: 'A-17', link: 'myapp://orders/A-17' },
+  event: 'received',       // 'received' (default) | 'opened' | 'dismissed'
+  appState: 'foreground',  // 'foreground' | 'background' | 'quit'
+  source: 'firebase',
+});
+```
+
+All fields are optional; `id` (your message id) and `sentAt` (epoch
+**milliseconds**) can be passed too. When `appState` is omitted, a `received`
+row says Foreground if the library knows the app is active, and nothing
+otherwise; `opened` and `dismissed` rows are never guessed, so pass it when you
+know it. Calls made before `InspectorRoot` has started, including from headless
+background handlers, are ignored, so set your listeners up in an effect under
+it. With the inspector off the input is not read at all.
+
+<details>
+<summary><b>React Native Firebase</b></summary>
+
+```ts
+import {
+  getInitialNotification,
+  getMessaging,
+  onMessage,
+  onNotificationOpenedApp,
+  type RemoteMessage,
+} from '@react-native-firebase/messaging';
+import { useEffect } from 'react';
+
+const report = (
+  message: RemoteMessage,
+  event: 'received' | 'opened',
+  appState: 'foreground' | 'background' | 'quit',
+) =>
+  AppInspector.trackPush({
+    id: message.messageId,
+    title: message.notification?.title,
+    body: message.notification?.body,
+    data: message.data,
+    sentAt: message.sentTime,
+    event,
+    appState,
+    source: 'firebase',
+  });
+
+// Call it in a component under InspectorRoot: earlier reports are ignored.
+function usePushLog() {
+  useEffect(() => {
+    const messaging = getMessaging();
+    const offMessage = onMessage(messaging, (m) =>
+      report(m, 'received', 'foreground'),
+    );
+    const offOpened = onNotificationOpenedApp(messaging, (m) =>
+      report(m, 'opened', 'background'),
+    );
+    // The initial notification is returned only once. If your app already reads
+    // it, add `report` inside that handler and do not add this second call.
+    getInitialNotification(messaging).then((m) => {
+      if (m) {
+        report(m, 'opened', 'quit');
+      }
+    });
+    return () => {
+      offMessage();
+      offOpened();
+    };
+  }, []);
+}
+```
+
+This recipe does not record messages delivered while the app is in the
+background. It was checked with React Native Firebase 25.1 and 27.1; on 20.x the
+message type is `FirebaseMessagingTypes.RemoteMessage`.
+</details>
+
+<details>
+<summary><b>Notifee</b></summary>
+
+```ts
+import notifee, { EventType } from '@notifee/react-native';
+
+// Register in an effect under InspectorRoot (see above), remove on unmount.
+notifee.onForegroundEvent(({ type, detail }) => {
+  const event =
+    type === EventType.DELIVERED ? 'received'
+    : type === EventType.PRESS ? 'opened'
+    : type === EventType.DISMISSED ? 'dismissed'
+    : undefined;
+  if (event) {
+    AppInspector.trackPush({
+      id: detail.notification?.id,
+      title: detail.notification?.title,
+      body: detail.notification?.body,
+      data: detail.notification?.data,
+      event,
+      // A tap or dismissal can arrive here after it brought the app forward.
+      appState: type === EventType.DELIVERED ? 'foreground' : undefined,
+      source: 'notifee',
+    });
+  }
+});
+```
+
+This recipe covers foreground events only. What Notifee hands to
+`onBackgroundEvent` or `getInitialNotification` is not recorded unless you call
+`trackPush` in the handlers you already have there.
+</details>
+
+<details>
+<summary><b>Expo Notifications</b></summary>
+
+```ts
+import * as Notifications from 'expo-notifications';
+
+const report = (
+  { request }: Notifications.Notification,
+  event: 'received' | 'opened',
+) =>
+  AppInspector.trackPush({
+    id: request.identifier,
+    title: request.content.title ?? undefined,
+    body: request.content.body ?? undefined,
+    data: request.content.data,
+    event,
+    source: 'expo',
+  });
+
+// Register in an effect under InspectorRoot (see above), remove on unmount.
+Notifications.addNotificationReceivedListener((n) => report(n, 'received'));
+Notifications.addNotificationResponseReceivedListener((response) =>
+  report(response.notification, 'opened'),
+);
+```
+</details>
+
+With `PushNotificationIOS` or any other library, pass whatever your handler
+receives into the same fields.
+
+| Field | Panel and export | Saved with the session |
+|---|---|---|
+| `title`, `body` | redacted, 500 characters each | never |
+| `data` | redacted, about 1,000 characters in total | top-level key names only, at most 10; a name with a run of 6 or more digits, an `@`, a UUID or a token-like part is left out, other identifiers used as names are saved |
+| `id` | redacted, 200 characters | never |
+| `event`, `appState`, `source`, `sentAt`, screen | yes | yes |
+| key count, size, truncated flag | yes | yes |
+
+Redaction is the same best effort as elsewhere: secret-looking keys, tokens and
+URL secrets are removed (also inside `data` values that are JSON strings; one
+that cannot be parsed is replaced by a placeholder), and path segments of a link
+that look like a token or an id show as `:id`, but a secret written in plain
+prose goes through. The feed keeps the last 100 notifications
+(`maxEntries` can lower it), a saved session the last 50.
 
 ## Release builds
 
@@ -303,6 +467,7 @@ previous?.savedAt;
 previous?.events;   // timeline
 previous?.performance; previous?.network; previous?.screens;
 previous?.logs;     // last 200 console lines, text only for warn / error
+previous?.pushes;   // last 50 notifications, without title, body or data
 previous?.device; previous?.startup;
 ```
 
@@ -353,9 +518,9 @@ previous?.device; previous?.startup;
 
 **Pause** in the panel header freezes the session and turns the status card
 into a scrubber: drag along the track, or use the ‹ › buttons to jump between
-events. The Timeline, Network, Logs, Taps and Perf tabs show the state at that
-moment — the events and requests so far, the latest FPS and memory sample
-before it, requests still in flight as `pending`. **Go live** returns. The
+events. The Timeline, Network, Logs, Taps, Push and Perf tabs show the state
+at that moment — the events and requests so far, the latest FPS and memory
+sample before it, requests still in flight as `pending`. **Go live** returns. The
 ticks on the track mark crashes, problems and screen changes; tapping near
 one snaps to it.
 
@@ -366,7 +531,7 @@ nothing is replayed into the live timeline, and the live session keeps
 recording underneath.
 
 A saved session holds the timeline, performance samples, network metadata,
-screens, device and startup, as described under Previous session above.
+console lines, push metadata, screens, device and startup, as described under Previous session above.
 Bodies, headers and cURL are not saved, and a request still pending when the
 app died is not recorded, so the last seconds show finished requests only. A
 session saved by 0.3.x has the timeline only; the other tabs say so. A saved
@@ -473,7 +638,7 @@ src/
   core/        controller, observable store, shared types (no react-native)
   modules/     timeline, performance, screens, render, startup, network,
                actions, errors, interactions, taps, navigation, storage,
-               persistence, deviceInfo
+               persistence, push, deviceInfo
   native/      bridge to the iOS/Android native module
   ui/          badge, modal, tabs
   export/      snapshot + serialization

@@ -399,6 +399,53 @@ export interface ConsoleLogEntry {
   skipped?: number;
 }
 
+export type PushEvent = 'received' | 'opened' | 'dismissed';
+export type PushAppState = 'foreground' | 'background' | 'quit';
+
+/** What the app knows about one notification. Every field is optional. */
+export interface PushInput {
+  /** The sender's message id. Shown live, never saved. */
+  id?: string;
+  title?: string;
+  body?: string;
+  data?: unknown;
+  /** Default `received`. */
+  event?: PushEvent;
+  /** When omitted it is filled in for `received` only, if known. */
+  appState?: PushAppState;
+  /** Where it came from, e.g. `firebase`. */
+  source?: string;
+  /** Epoch milliseconds. */
+  sentAt?: number;
+}
+
+/**
+ * One reported notification, redacted and capped. A saved entry has no
+ * `messageId`, `title`, `body` or `data`.
+ */
+export interface PushLogEntry {
+  id: string;
+  seq: number;
+  /** Epoch milliseconds, when it was reported. */
+  timestamp: number;
+  event: PushEvent;
+  appState?: PushAppState;
+  source?: string;
+  screen?: string;
+  sentAt?: number;
+  messageId?: string;
+  title?: string;
+  body?: string;
+  data?: unknown;
+  /** Top-level names in `data`. */
+  dataKeys: string[];
+  dataKeyCount: number;
+  /** Characters of title, body and data as kept. */
+  payloadChars: number;
+  /** Text was cut or keys were left out. */
+  truncated: boolean;
+}
+
 /** Aggregated state suitable for export/sharing. */
 export interface InspectorSnapshot {
   network: NetworkLogEntry[];
@@ -410,6 +457,7 @@ export interface InspectorSnapshot {
   timeline: TimelineEvent[];
   screens: ScreenProfile[];
   logs?: ConsoleLogEntry[];
+  pushes?: PushLogEntry[];
   /** Epoch milliseconds when the snapshot was produced. */
   exportedAt: number;
 }
