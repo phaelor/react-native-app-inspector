@@ -8,6 +8,7 @@ import {
   type SessionInput,
 } from '../src/modules/persistence/format';
 import type {
+  ConsoleLogEntry,
   NetworkLogEntry,
   PerformanceSample,
   ScreenProfile,
@@ -61,6 +62,20 @@ function request(i: number, patch: Partial<NetworkLogEntry> = {}) {
     status: 200,
     startedAt: 2_000 + i,
     durationMs: 40,
+    ...patch,
+  };
+}
+
+function logLine(
+  i: number,
+  patch: Partial<ConsoleLogEntry> = {},
+): ConsoleLogEntry {
+  return {
+    id: `l${i}`,
+    seq: i,
+    timestamp: 3_000 + i,
+    level: 'warn',
+    message: `line ${i}`,
     ...patch,
   };
 }
@@ -544,6 +559,117 @@ describe('serializeSession / parseSession', () => {
     expect(parsed?.startup).toBeUndefined();
     expect(parsed?.device).toBeUndefined();
   });
+
+  describe('logs', () => {
+    it('keeps the text of warn and error, only the metadata of the rest', () => {
+      const parsed = roundTrip(
+        input({
+          logs: [
+            logLine(1, { level: 'log', message: 'user@example.com opened' }),
+            logLine(2, { level: 'info', message: 'info text' }),
+            logLine(3, { level: 'debug', message: 'debug text' }),
+            logLine(4, { level: 'warn', message: 'careful' }),
+            logLine(5, { level: 'error', message: 'broke', screen: 'Cart' }),
+          ],
+        }),
+      );
+      expect(parsed?.logs?.map((l) => [l.level, l.message])).toEqual([
+        ['log', ''],
+        ['info', ''],
+        ['debug', ''],
+        ['warn', 'careful'],
+        ['error', 'broke'],
+      ]);
+      expect(parsed?.logs?.[4]).toMatchObject({
+        id: 'l5',
+        seq: 5,
+        timestamp: 3_005,
+        screen: 'Cart',
+      });
+    });
+
+    it('never writes a secret from a log line', () => {
+      const jwt =
+        'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJlc2lnbmF0dXJl';
+      const value = serializeSession(
+        input({
+          logs: [
+            logLine(1, {
+              level: 'log',
+              message: 'Bearer SENT_LOG_BEARER12345',
+            }),
+            logLine(2, {
+              level: 'warn',
+              message: `Bearer SENT_WARN_BEARER12345 token=SENT_WARN_TOKEN ${jwt}`,
+              screen: 'Cart?token=SENT_LOG_SCREEN',
+            }),
+            logLine(3, {
+              level: 'error',
+              message:
+                'password=SENT_ERR_PW https://u:SENT_ERR_PASS@h.example/x',
+            }),
+          ],
+        }),
+        META,
+      );
+      expect(value).not.toMatch(/SENT_/);
+      expect(value).not.toContain(jwt);
+    });
+
+    it('keeps the newest 200 lines', () => {
+      const parsed = roundTrip(
+        input({
+          logs: Array.from({ length: 260 }, (_, i) => logLine(i)),
+        }),
+      );
+      expect(parsed?.logs).toHaveLength(200);
+      expect(parsed?.logs?.[0]?.id).toBe('l60');
+      expect(parsed?.logs?.at(-1)?.id).toBe('l259');
+    });
+
+    it('cuts a message at 300 characters', () => {
+      const parsed = roundTrip(
+        input({
+          logs: [logLine(1, { level: 'error', message: 'a'.repeat(900) })],
+        }),
+      );
+      expect(parsed?.logs?.[0]?.message).toHaveLength(300);
+    });
+
+    it('keeps the count of lines the rate limit skipped', () => {
+      const parsed = roundTrip(
+        input({
+          logs: [logLine(1, { level: 'warn', message: '', skipped: 42 })],
+        }),
+      );
+      expect(parsed?.logs?.[0]?.skipped).toBe(42);
+    });
+
+    it('writes the slice only when it was given', () => {
+      const without = roundTrip(input());
+      expect(without?.logs).toBeUndefined();
+      expect(roundTrip(input({ logs: [] }))?.logs).toEqual([]);
+    });
+
+    it('stays under the total cap next to full buffers', () => {
+      const value = serializeSession(
+        input({
+          events: Array.from({ length: 500 }, (_, i) =>
+            event(i, { label: 'a'.repeat(1800) }),
+          ),
+          network: Array.from({ length: 500 }, (_, i) =>
+            request(i, { url: `https://api.example.com/${'p'.repeat(600)}` }),
+          ),
+          logs: Array.from({ length: 500 }, (_, i) =>
+            logLine(i, { message: 'm'.repeat(300) }),
+          ),
+        }),
+        META,
+      );
+      expect(value.length).toBeLessThanOrEqual(MAX_SAVED_CHARS);
+      expect(parseSession(value)?.logs?.at(-1)?.id).toBe('l499');
+    });
+  });
 });
 
 describe('parseSession', () => {
@@ -648,12 +774,47 @@ describe('parseSession', () => {
         ...v1,
         version: 2,
         reason: 'weird',
-        logs: [1, 2],
+        futureSlice: [1, 2],
         x: 1,
       }),
     );
     expect(parsed?.reason).toBe('unknown');
-    expect(parsed).not.toHaveProperty('logs');
+    expect(parsed).not.toHaveProperty('futureSlice');
+  });
+
+  it('reads a save without logs as no logs, not as an empty list', () => {
+    expect(parseSession(JSON.stringify(v1))?.logs).toBeUndefined();
+    expect(
+      parseSession(JSON.stringify({ ...v1, version: 2 }))?.logs,
+    ).toBeUndefined();
+    const empty = parseSession(JSON.stringify({ ...v1, version: 2, logs: [] }));
+    expect(empty?.logs).toEqual([]);
+  });
+
+  it('exposes logs on a version 2 save only', () => {
+    const parsed = roundTrip(input({ logs: [logLine(1)] }));
+    expect(parsed && toPersistedSession(parsed)?.logs).toHaveLength(1);
+    const old = parseSession(JSON.stringify(v1));
+    expect(old && toPersistedSession(old)).not.toHaveProperty('logs');
+  });
+
+  it('drops malformed log lines and strips the text of a hand-edited info line', () => {
+    const parsed = parseSession(
+      JSON.stringify({
+        ...v1,
+        version: 2,
+        logs: [
+          logLine(1),
+          7,
+          { id: 'x' },
+          { ...logLine(2), level: 'trace' },
+          { ...logLine(3), seq: 'one' },
+          { ...logLine(4), level: 'info', message: 'SENT_INFO_TEXT' },
+        ],
+      }),
+    );
+    expect(parsed?.logs?.map((l) => l.id)).toEqual(['l1', 'l4']);
+    expect(JSON.stringify(parsed)).not.toContain('SENT_INFO_TEXT');
   });
 
   it('scrubs a 0.3.x save written before scrubbing existed', () => {

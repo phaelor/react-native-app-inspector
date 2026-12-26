@@ -68,6 +68,7 @@ function previousBase(parsed: ParsedSession): InspectorState {
     startup: parsed.startup ?? { marks: [] },
     timeline: parsed.events,
     screens: parsed.screens ?? [],
+    logs: parsed.logs ?? [],
   };
 }
 
@@ -143,6 +144,7 @@ export function useReplay(
         {
           performance: Boolean(modules.performance),
           network: Boolean(modules.network),
+          logs: Boolean(modules.logs),
           slowScreens: Boolean(modules.slowScreens),
         },
       );
@@ -163,12 +165,13 @@ export function useReplay(
   const timeline = slices?.timeline;
   const performance = slices?.performance;
   const network = slices?.network;
+  const logs = slices?.logs;
   const state = useMemo(
     () =>
-      frame && timeline && performance && network
-        ? { ...frame.base, timeline, performance, network }
+      frame && timeline && performance && network && logs
+        ? { ...frame.base, timeline, performance, network, logs }
         : null,
-    [frame, timeline, performance, network],
+    [frame, timeline, performance, network, logs],
   );
   const replay = useMemo<Replay | null>(
     () => (frame && at ? { ...frame, t, at } : null),

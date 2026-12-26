@@ -328,6 +328,7 @@ export function sessionSource(parsed: ParsedSession): ReplaySource {
     timeline: parsed.events,
     performance: parsed.performance ?? [],
     network: parsed.network ?? [],
+    logs: parsed.logs ?? [],
   };
   return {
     data,
@@ -342,6 +343,7 @@ export function sessionSource(parsed: ParsedSession): ReplaySource {
         timeline: true,
         performance: parsed.performance !== undefined,
         network: parsed.network !== undefined,
+        logs: parsed.logs !== undefined,
         screens: parsed.screens !== undefined,
         startup: parsed.startup !== undefined,
         device: parsed.device !== undefined,
@@ -359,13 +361,14 @@ export function replaySourceFromState(
   startedAt: number,
   pausedAt: number,
   modules: Required<
-    Pick<ModuleFlags, 'performance' | 'network' | 'slowScreens'>
+    Pick<ModuleFlags, 'performance' | 'network' | 'logs' | 'slowScreens'>
   >,
 ): ReplaySource {
   const data: TrackData = {
     timeline: state.timeline,
     performance: state.performance,
     network: state.network,
+    logs: state.logs ?? [],
   };
   return {
     data,
@@ -378,6 +381,7 @@ export function replaySourceFromState(
         timeline: true,
         performance: modules.performance,
         network: modules.network,
+        logs: modules.logs,
         screens: modules.slowScreens,
         startup: true,
         device: state.device !== null,

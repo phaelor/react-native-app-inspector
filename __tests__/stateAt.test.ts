@@ -25,7 +25,12 @@ import {
 } from '../src/modules/persistence/format';
 import { Timeline } from '../src/modules/timeline';
 
-const ALL_MODULES = { performance: true, network: true, slowScreens: true };
+const ALL_MODULES = {
+  performance: true,
+  network: true,
+  logs: true,
+  slowScreens: true,
+};
 
 function ev(
   id: string,
@@ -75,7 +80,7 @@ function rq(
 }
 
 function data(patch: Partial<TrackData> = {}): TrackData {
-  return { timeline: [], performance: [], network: [], ...patch };
+  return { timeline: [], performance: [], network: [], logs: [], ...patch };
 }
 
 const ids = (list: ReadonlyArray<{ id: string }>) => list.map((e) => e.id);
@@ -87,6 +92,7 @@ describe('stateAt: empty and absent', () => {
       timeline: [],
       performance: [],
       network: [],
+      logs: [],
     });
     expect(result.inFlightIds.size).toBe(0);
     expect(result.screen).toBeNull();
@@ -517,6 +523,7 @@ describe('sessionSource', () => {
       timeline: true,
       performance: false,
       network: false,
+      logs: false,
       screens: false,
       startup: false,
       device: false,
@@ -565,6 +572,7 @@ describe('sessionSource', () => {
       timeline: true,
       performance: true,
       network: true,
+      logs: true,
       screens: true,
       startup: true,
       device: false,
@@ -618,6 +626,7 @@ describe('sessionSource', () => {
       timeline: true,
       performance: true,
       network: true,
+      logs: false,
       screens: true,
       startup: true,
       device: true,
@@ -722,7 +731,7 @@ describe('replay of the live controller', () => {
     });
     AppInspector.trackNavigation('Home');
     await AppInspector.persist();
-    const modules = { performance: true, network: false, slowScreens: true };
+    const modules = { ...ALL_MODULES, network: false };
     const live = replaySourceFromState(
       AppInspector.getState(),
       0,
@@ -738,9 +747,15 @@ describe('replay of the live controller', () => {
       replaySourceFromState(AppInspector.getState(), 0, Date.now(), {
         performance: false,
         network: true,
+        logs: false,
         slowScreens: false,
       }).descriptor.present,
-    ).toMatchObject({ performance: false, network: true, screens: false });
+    ).toMatchObject({
+      performance: false,
+      network: true,
+      logs: false,
+      screens: false,
+    });
     expect(live.descriptor.present).toEqual(
       sessionSource(saved).descriptor.present,
     );
@@ -864,14 +879,13 @@ describe('replayMarks', () => {
 });
 
 describe('the track registry', () => {
-  interface LogLine {
+  interface ExtraLine {
     id: string;
     at: number;
   }
-  const logs: Track<LogLine> = {
-    key: 'logs' as TrackKey,
+  const extra: Track<ExtraLine> = {
+    key: 'extra' as TrackKey,
     field: 'events',
-    kind: 'point',
     time: (line) => line.at,
     end: (line) => line.at,
     cap: 10,
@@ -884,42 +898,42 @@ describe('the track registry', () => {
   it('replays a track added as one registry row', () => {
     const list: Track<unknown>[] = [...TRACK_LIST];
     const registry = TRACK_LIST as Track<unknown>[];
-    registry.push(logs as Track<unknown>);
+    registry.push(extra as Track<unknown>);
     try {
-      const withLogs = {
+      const withExtra = {
         ...data({ performance: [sm(1000)] }),
-        logs: [
+        extra: [
           { id: 'l1', at: 100 },
           { id: 'l2', at: 400 },
         ],
       };
-      const source: TrackData = withLogs;
+      const source: TrackData = withExtra;
       const result = stateAt(200, source);
-      expect(Reflect.get(result.state, 'logs')).toEqual([
+      expect(Reflect.get(result.state, 'extra')).toEqual([
         { id: 'l1', at: 100 },
       ]);
-      expect(Reflect.get(stateAt(400, source).state, 'logs')).toBe(
-        withLogs.logs,
+      expect(Reflect.get(stateAt(400, source).state, 'extra')).toBe(
+        withExtra.extra,
       );
       expect(sessionBounds(source)?.perTrack).toMatchObject({
-        logs: [100, 400],
+        extra: [100, 400],
       });
       expect(sessionBounds(source)?.start).toBe(100);
       expect(replayMarks(source).steps).toEqual([]);
     } finally {
       registry.splice(0, registry.length, ...list);
     }
-    expect(Reflect.get(stateAt(200, data()).state, 'logs')).toBeUndefined();
+    expect(Reflect.get(stateAt(200, data()).state, 'extra')).toBeUndefined();
   });
 
   it('returns the same list for a track the source does not have', () => {
     const list: Track<unknown>[] = [...TRACK_LIST];
     const registry = TRACK_LIST as Track<unknown>[];
-    registry.push(logs as Track<unknown>);
+    registry.push(extra as Track<unknown>);
     try {
       const source = data({ timeline: [ev('a', 10), ev('b', 20)] });
-      const first = Reflect.get(stateAt(10, source).state, 'logs');
-      expect(Reflect.get(stateAt(20, source).state, 'logs')).toBe(first);
+      const first = Reflect.get(stateAt(10, source).state, 'extra');
+      expect(Reflect.get(stateAt(20, source).state, 'extra')).toBe(first);
     } finally {
       registry.splice(0, registry.length, ...list);
     }

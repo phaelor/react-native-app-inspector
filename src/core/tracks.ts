@@ -1,4 +1,6 @@
 import type {
+  ConsoleLevel,
+  ConsoleLogEntry,
   NetworkLogEntry,
   PerformanceSample,
   TimelineEvent,
@@ -11,21 +13,20 @@ import {
   scrubPersistedUrl,
 } from '../modules/network/redact';
 
-export type TrackKey = 'timeline' | 'performance' | 'network';
+export type TrackKey = 'timeline' | 'performance' | 'network' | 'logs';
 
 /** The entries of every track, in insertion order. */
 export type TrackData = {
   timeline: TimelineEvent[];
   performance: PerformanceSample[];
   network: NetworkLogEntry[];
+  logs: ConsoleLogEntry[];
 };
 
 export interface TrackSpec<T> {
   key: TrackKey;
   /** Top-level array in the saved session. */
-  field: 'events' | 'performance' | 'network';
-  /** `span` entries have a duration; the others are instants. */
-  kind: 'point' | 'span';
+  field: 'events' | 'performance' | 'network' | 'logs';
   /** Start of the entry, epoch ms. */
   time(entry: T): number;
   /** When the entry joins the record, epoch ms: its end for a span. */
@@ -295,10 +296,61 @@ function sanitizeNetwork(raw: unknown): NetworkLogEntry | null {
   return entry;
 }
 
+const LOG_LEVELS: ReadonlySet<string> = new Set<ConsoleLevel>([
+  'log',
+  'info',
+  'debug',
+  'warn',
+  'error',
+]);
+const MAX_LOG_MESSAGE = 300;
+
+function isLogLevel(value: string): value is ConsoleLevel {
+  return LOG_LEVELS.has(value);
+}
+
+/**
+ * Free text cannot be classified by key, so only warn and error keep their
+ * message (the same lines already reach the saved timeline); the other levels
+ * keep who and when.
+ */
+function sanitizeLog(raw: unknown): ConsoleLogEntry | null {
+  if (
+    !isRecord(raw) ||
+    typeof raw.id !== 'string' ||
+    typeof raw.level !== 'string' ||
+    !isLogLevel(raw.level) ||
+    !isFiniteNumber(raw.seq) ||
+    !isFiniteNumber(raw.timestamp)
+  ) {
+    return null;
+  }
+  const keepsText = raw.level === 'warn' || raw.level === 'error';
+  const entry: ConsoleLogEntry = {
+    id: raw.id.slice(0, 64),
+    seq: raw.seq,
+    timestamp: raw.timestamp,
+    level: raw.level,
+    message:
+      keepsText && typeof raw.message === 'string'
+        ? redactText(raw.message.slice(0, MAX_TEXT_INPUT)).slice(
+            0,
+            MAX_LOG_MESSAGE,
+          )
+        : '',
+  };
+  if (typeof raw.screen === 'string') {
+    entry.screen = redactText(raw.screen.slice(0, 128));
+  }
+  if (isFiniteNumber(raw.skipped)) {
+    entry.skipped = raw.skipped;
+  }
+  return entry;
+}
+
 const timeline = defineTrack<TimelineEvent>({
   key: 'timeline',
   field: 'events',
-  kind: 'point',
   time: (event) => event.timestamp,
   end: (event) => event.timestamp,
   cap: 500,
@@ -311,7 +363,6 @@ const timeline = defineTrack<TimelineEvent>({
 const performance = defineTrack<PerformanceSample>({
   key: 'performance',
   field: 'performance',
-  kind: 'point',
   time: (sample) => sample.timestamp,
   end: (sample) => sample.timestamp,
   cap: 500,
@@ -323,7 +374,6 @@ const performance = defineTrack<PerformanceSample>({
 const network = defineTrack<NetworkLogEntry>({
   key: 'network',
   field: 'network',
-  kind: 'span',
   time: (entry) => entry.startedAt,
   end: (entry) => entry.startedAt + Math.max(0, entry.durationMs ?? 0),
   cap: 500,
@@ -332,17 +382,30 @@ const network = defineTrack<NetworkLogEntry>({
   sanitize: sanitizeNetwork,
 });
 
+const logs = defineTrack<ConsoleLogEntry>({
+  key: 'logs',
+  field: 'logs',
+  time: (entry) => entry.timestamp,
+  end: (entry) => entry.timestamp,
+  cap: 200,
+  // Escaping can double a message made of quotes or backslashes.
+  maxEntryChars: 1024,
+  weight: 1,
+  sanitize: sanitizeLog,
+});
+
 /**
  * Every buffer that is saved and replayed. A new buffer is one row here and
  * one optional top-level array in the saved session. The screen profiles,
  * startup marks and device snapshot are fixed-budget slices of the saved
  * session, not tracks.
  */
-export const TRACKS = { timeline, performance, network };
+export const TRACKS = { timeline, performance, network, logs };
 
 /** The same rows as a list, for code that treats every track alike. */
 export const TRACK_LIST: ReadonlyArray<Track<unknown>> = [
   timeline,
   performance,
   network,
+  logs,
 ];

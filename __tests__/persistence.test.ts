@@ -542,6 +542,49 @@ describe('session persistence through the controller', () => {
       expect('network' in saved).toBe(false);
       expect('screens' in saved).toBe(false);
       expect('performance' in saved).toBe(false);
+      expect('logs' in saved).toBe(true);
+    });
+
+    describe('console lines', () => {
+      let spies: jest.SpyInstance[];
+
+      beforeEach(() => {
+        spies = (['log', 'warn'] as const).map((level) =>
+          jest.spyOn(console, level).mockImplementation(() => undefined),
+        );
+      });
+
+      afterEach(() => {
+        AppInspector.stop();
+        spies.forEach((spy) => spy.mockRestore());
+      });
+
+      it('saves a warning with its text and a log line without', async () => {
+        const adapter = await started();
+        console.warn('careful with Bearer SENT_WARN_BEARER12345');
+        console.log('user typed SENT_LOG_TEXT');
+        AppInspector.notifyAppState('background');
+        const value = adapter.setItem.mock.calls.at(-1)?.[1] ?? '';
+        expect(value).not.toMatch(/SENT_/);
+        const saved = lastWritten(adapter) as {
+          logs?: Array<{ level: string; message: string }>;
+        };
+        expect(saved.logs?.map((l) => [l.level, l.message])).toEqual([
+          ['warn', expect.stringContaining('careful with')],
+          ['log', ''],
+        ]);
+      });
+
+      it('writes no logs key when the Logs module is off', async () => {
+        const adapter = memoryAdapter();
+        AppInspector.configure({ storage: adapter, modules: { logs: false } });
+        AppInspector.start();
+        await flush();
+        AppInspector.trackAction('tap');
+        console.warn('not captured');
+        AppInspector.notifyAppState('background');
+        expect('logs' in lastWritten(adapter)).toBe(false);
+      });
     });
 
     it('marks the inspector quiet around a save', async () => {
@@ -974,6 +1017,7 @@ describe('SessionPersistence', () => {
       events: TimelineEvent[];
       network: NonNullable<SessionInput['network']>;
       performance: NonNullable<SessionInput['performance']>;
+      logs: NonNullable<SessionInput['logs']>;
       startup: StartupTimings;
       device: DeviceInfoSnapshot | null;
     }
@@ -987,6 +1031,7 @@ describe('SessionPersistence', () => {
         events: [event(1)],
         network: [],
         performance: [],
+        logs: [],
         startup: { marks: [] },
         device: null,
       };
@@ -997,6 +1042,7 @@ describe('SessionPersistence', () => {
           events: src.events,
           network: src.network,
           performance: src.performance,
+          logs: src.logs,
           startup: src.startup,
           device: src.device,
         }),
@@ -1011,6 +1057,15 @@ describe('SessionPersistence', () => {
           src.network = [
             ...src.network,
             { id: 'n1', method: 'GET', url: 'https://a.com/', startedAt: 1 },
+          ];
+        },
+      ],
+      [
+        'logs',
+        (src) => {
+          src.logs = [
+            ...src.logs,
+            { id: 'l1', seq: 1, timestamp: 1, level: 'warn', message: 'w' },
           ];
         },
       ],

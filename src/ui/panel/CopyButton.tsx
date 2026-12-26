@@ -5,18 +5,20 @@ import { AppInspector } from '../../core';
 import { usePanelStyles } from './styles';
 
 /**
- * Small "Copy …" chip with transient "Copied ✓" feedback. Renders nothing
+ * Small "Copy …" chip with transient "Copied ✓" / "Copy failed" feedback. Renders nothing
  * when no clipboard is available (no adapter and no RN fallback).
  */
 export function CopyButton({
   label,
   getText,
+  testID,
 }: {
   label: string;
   getText: () => string;
+  testID?: string;
 }): ReactElement | null {
   const { styles, theme } = usePanelStyles();
-  const [copied, setCopied] = useState(false);
+  const [result, setResult] = useState<'copied' | 'failed' | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(
@@ -33,25 +35,33 @@ export function CopyButton({
   }
 
   const handlePress = (): void => {
-    if (!AppInspector.copyToClipboard(getText())) {
-      return;
-    }
-    setCopied(true);
+    setResult(AppInspector.copyToClipboard(getText()) ? 'copied' : 'failed');
     if (timer.current) {
       clearTimeout(timer.current);
     }
-    timer.current = setTimeout(() => setCopied(false), 1500);
+    timer.current = setTimeout(() => setResult(null), 1500);
   };
 
   return (
     <TouchableOpacity
       accessibilityRole="button"
       accessibilityLabel={label}
+      testID={testID}
       onPress={handlePress}
       style={styles.copyBtn}
     >
-      <Text style={[styles.copyBtnText, copied && { color: theme.good }]}>
-        {copied ? 'Copied ✓' : label}
+      <Text
+        style={[
+          styles.copyBtnText,
+          result === 'copied' && { color: theme.good },
+          result === 'failed' && { color: theme.bad },
+        ]}
+      >
+        {result === 'copied'
+          ? 'Copied ✓'
+          : result === 'failed'
+            ? 'Copy failed'
+            : label}
       </Text>
     </TouchableOpacity>
   );

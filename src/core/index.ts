@@ -27,6 +27,7 @@ import {
 } from '../modules/network/redact';
 import { ActionLogger } from '../modules/actions';
 import { ErrorTracker } from '../modules/errors';
+import { ConsoleLogger } from '../modules/console';
 import {
   SessionPersistence,
   toPersistedSession,
@@ -115,6 +116,7 @@ const DEFAULT_CONFIG: ResolvedConfig = {
     errors: true,
     slowScreens: true,
     taps: true,
+    logs: true,
   },
   network: {
     captureBodies: true,
@@ -209,10 +211,18 @@ class AppInspectorController {
       // Persist before a fatal error takes the process down, so the session is
       // inspectable after relaunch.
       if (entry.fatal) {
+        this.consoleLogger.flush();
         void this.save('fatal');
       }
     },
   });
+  private readonly consoleLogger = new ConsoleLogger({
+    onEntries: (entries) => this.store.pushLogs(entries),
+    getScreen: () => this.timeline.getCurrentScreen(),
+    getCapacity: () => this.config.maxEntries,
+  });
+  private readonly appStateListeners = new Set<(state: string) => void>();
+  private unsubscribeLogsFlush: (() => void) | null = null;
 
   /** Register the native metrics bridge (called from the package entry point). */
   setNativeMetricsProvider(provider: NativeMetricsProvider | null): void {
@@ -296,6 +306,7 @@ class AppInspectorController {
       events: state.timeline,
       performance: modules.performance ? state.performance : undefined,
       network: modules.network ? state.network : undefined,
+      logs: modules.logs ? state.logs : undefined,
       screens: modules.slowScreens ? state.screens : undefined,
       startup: state.startup,
       device: state.device,
@@ -390,6 +401,15 @@ class AppInspectorController {
       this.errorTracker.start();
     }
 
+    if (this.config.modules.logs) {
+      this.consoleLogger.start();
+      this.unsubscribeLogsFlush = this.subscribeAppState((state) => {
+        if (state !== 'active') {
+          this.consoleLogger.flush();
+        }
+      });
+    }
+
     if (this.config.modules.performance) {
       const native = this.nativeMetrics;
       const useNative = native?.isAvailable() ?? false;
@@ -481,12 +501,30 @@ class AppInspectorController {
 
   /** @internal Forwarded by `InspectorRoot` for every AppState change. */
   notifyAppState(state: string): void {
+    for (const listener of [...this.appStateListeners]) {
+      try {
+        listener(state);
+      } catch {
+        // One module failing must not skip the others or the save below.
+      }
+    }
     if (state === 'active') {
       this.notifyAppActive();
     } else {
       this.perf?.pause();
       void this.save('background');
     }
+  }
+
+  /**
+   * @internal Runs on every AppState change, before the session is saved, so
+   * a module can hand over what it still holds in memory.
+   */
+  subscribeAppState(listener: (state: string) => void): () => void {
+    this.appStateListeners.add(listener);
+    return () => {
+      this.appStateListeners.delete(listener);
+    };
   }
 
   /** Stop all capture modules. Retains captured data (use {@link clear}). */
@@ -499,6 +537,9 @@ class AppInspectorController {
     this.networkLogger = null;
     this.errorTracker.stop();
     this.problems.reset();
+    this.unsubscribeLogsFlush?.();
+    this.unsubscribeLogsFlush = null;
+    this.consoleLogger.stop();
     void this.save('stop');
     this.persistence?.stopCheckpoints();
     this.running = false;
@@ -691,8 +732,20 @@ class AppInspectorController {
       startup: { ...state.startup, marks: [...state.startup.marks] },
       timeline: [...state.timeline],
       screens: [...state.screens],
+      logs: [...(state.logs ?? [])],
       exportedAt: Date.now(),
     };
+  }
+
+  /** @internal Empties the Logs tab only. */
+  clearLogs(): void {
+    this.consoleLogger.clear();
+    this.store.clearLogs();
+  }
+
+  /** @internal Whether console calls are being recorded right now. */
+  capturesLogs(): boolean {
+    return this.running && this.config.modules.logs === true;
   }
 
   /** Clear all captured buffers. */
@@ -701,6 +754,7 @@ class AppInspectorController {
     this.problems.reset();
     this.screenMonitor.clear();
     this.interactionTracker.clear();
+    this.consoleLogger.clear();
     this.store.clear();
     this.previousPublic = null;
     void this.persistence?.remove();

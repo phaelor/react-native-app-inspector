@@ -5,6 +5,7 @@ import type {
   NativeNetworkEvent,
   NetworkCaptureOptions,
 } from '../core/types';
+import { withoutConsoleCapture } from '../modules/console';
 import { DEFAULT_MAX_BODY_BYTES } from '../modules/network/redact';
 import NativeAppInspector, { type Spec } from './NativeAppInspector';
 
@@ -154,7 +155,7 @@ class NativeMetricsBridge implements NativeMetricsProvider {
   private warnMissing(): void {
     if (!this.warned) {
       this.warned = true;
-      console.warn(LINKING_HINT);
+      withoutConsoleCapture(() => console.warn(LINKING_HINT));
     }
   }
 }

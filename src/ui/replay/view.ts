@@ -6,5 +6,10 @@ export interface ReplayView {
   previous: boolean;
   present: SessionDescriptor['present'];
   /** Entries in the whole session, to tell "none yet" from "none at all". */
-  total: { timeline: number; network: number; performance: number };
+  total: {
+    timeline: number;
+    network: number;
+    performance: number;
+    logs: number;
+  };
 }

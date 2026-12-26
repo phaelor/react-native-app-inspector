@@ -1,5 +1,6 @@
 import type { TimelineSeverity } from '../../core/types';
-import { redactText, redactValue, truncate } from '../network/redact';
+import { installConsoleSink } from '../console/hook';
+import { redactValue, scrubText } from '../network/redact';
 
 /** A captured error / console event. */
 export interface ErrorEntry {
@@ -18,20 +19,6 @@ type GlobalErrorHandler = (error: unknown, isFatal?: boolean) => void;
 interface ErrorUtilsLike {
   getGlobalHandler?: () => GlobalErrorHandler;
   setGlobalHandler?: (handler: GlobalErrorHandler) => void;
-}
-
-type ConsoleMethod = (...args: unknown[]) => void;
-
-/** What lands on the timeline (and on disk) of one message. */
-const MAX_MESSAGE_CHARS = 2000;
-/** Bounds the scrub itself: nothing past this could survive the cap anyway. */
-const MAX_SCRUBBED_INPUT_CHARS = 20_000;
-
-function scrubMessage(text: string): string {
-  return truncate(
-    redactText(text.slice(0, MAX_SCRUBBED_INPUT_CHARS)),
-    MAX_MESSAGE_CHARS,
-  );
 }
 
 /** A hostile getter, `toString` or Proxy must not break the app's own logging. */
@@ -55,7 +42,7 @@ function describeText(value: unknown): string {
 }
 
 function stringify(args: unknown[]): string {
-  return scrubMessage(args.map(describe).join(' '));
+  return scrubText(args.map(describe).join(' '));
 }
 
 function safeJson(value: unknown): string {
@@ -74,8 +61,7 @@ export class ErrorTracker {
   private readonly onEntry: (entry: ErrorEntry) => void;
   private running = false;
   private previousHandler: GlobalErrorHandler | null = null;
-  private originalError: ConsoleMethod | null = null;
-  private originalWarn: ConsoleMethod | null = null;
+  private uninstallConsole: (() => void) | null = null;
 
   constructor(options: ErrorTrackerOptions) {
     this.onEntry = options.onEntry;
@@ -99,15 +85,9 @@ export class ErrorTracker {
     if (this.previousHandler && errorUtils?.setGlobalHandler) {
       errorUtils.setGlobalHandler(this.previousHandler);
     }
-    if (this.originalError) {
-      console.error = this.originalError;
-    }
-    if (this.originalWarn) {
-      console.warn = this.originalWarn;
-    }
+    this.uninstallConsole?.();
     this.previousHandler = null;
-    this.originalError = null;
-    this.originalWarn = null;
+    this.uninstallConsole = null;
     this.running = false;
   }
 
@@ -122,7 +102,7 @@ export class ErrorTracker {
     errorUtils.setGlobalHandler((error: unknown, isFatal?: boolean) => {
       try {
         this.onEntry({
-          message: scrubMessage(
+          message: scrubText(
             error instanceof Error ? describe(error) : describeText(error),
           ),
           severity: 'error',
@@ -137,26 +117,16 @@ export class ErrorTracker {
   }
 
   private patchConsole(): void {
-    this.originalError = console.error;
-    this.originalWarn = console.warn;
-    const originalError = this.originalError;
-    const originalWarn = this.originalWarn;
-
-    console.error = (...args: unknown[]) => {
-      this.onEntry({
-        message: stringify(args),
-        severity: 'error',
-        source: 'console.error',
-      });
-      originalError.apply(console, args);
-    };
-    console.warn = (...args: unknown[]) => {
-      this.onEntry({
-        message: stringify(args),
-        severity: 'warn',
-        source: 'console.warn',
-      });
-      originalWarn.apply(console, args);
-    };
+    this.uninstallConsole = installConsoleSink(
+      ['warn', 'error'],
+      (method, args) => {
+        const isError = method === 'error';
+        this.onEntry({
+          message: stringify(args),
+          severity: isError ? 'error' : 'warn',
+          source: isError ? 'console.error' : 'console.warn',
+        });
+      },
+    );
   }
 }

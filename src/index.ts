@@ -5,6 +5,7 @@
 
 import { AppInspector } from './core';
 import { NativeMetricsModule } from './native';
+import { withoutConsoleCapture } from './modules/console';
 import { getDeviceInfo } from './modules/deviceInfo';
 import { installCommitHook } from './ui/commitHook';
 
@@ -28,10 +29,14 @@ AppInspector.setClipboardProvider({
     const rn = require('react-native') as {
       Clipboard?: { setString(value: string): void };
     };
-    if (!rn.Clipboard) {
-      throw new Error('Clipboard unavailable');
-    }
-    rn.Clipboard.setString(text);
+    // Reading `rn.Clipboard` is what warns; a copy made from the panel must
+    // not add a line to the logs being copied.
+    withoutConsoleCapture(() => {
+      if (!rn.Clipboard) {
+        throw new Error('Clipboard unavailable');
+      }
+      rn.Clipboard.setString(text);
+    });
   },
 });
 
@@ -91,6 +96,8 @@ export type {
   InspectorSnapshot,
   NetworkLogEntry,
   ActionLogEntry,
+  ConsoleLevel,
+  ConsoleLogEntry,
   DeviceInfoSnapshot,
   NativeNetworkEvent,
   PerformanceSample,

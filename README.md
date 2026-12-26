@@ -58,6 +58,7 @@ badge** floats over the app, and tapping it opens the panel.
 |---|---|
 | **Timeline** | Time-ordered log of actions, navigation, renders, network, FPS drops, memory and errors. Tap an FPS drop → **cause correlation** tells you what likely caused it. |
 | **Network** | Every request with method, status, duration, **bodies and headers**, and a copyable cURL. Captured **natively** (NSURLProtocol / OkHttp interceptor) when the native module is installed, XHR patch otherwise. Secrets are [redacted](#network-capture). |
+| **Logs** | Every `console.log` / `info` / `debug` / `warn` / `error`, newest first, with level filter and search. Tap a line for the full message and a copy button. Warnings and errors count on the tab. |
 | **Taps** | Tap→response latency for **every pressable**, automatically — labels from `testID` / text, timing from the native touch timestamp to the next presented frame. RAIL-coded: <100 ms good, >300 ms sluggish. |
 | **Perf** | Live JS & UI-thread FPS, CPU, RSS memory, JS heap, jank — plus per-component render stats (count, avg, worst) in development builds. |
 | **Screens** | Per-screen score **0–100** with the concrete problems: slow load, FPS drops, slow renders (development builds), memory growth, slow requests, slow taps. |
@@ -84,7 +85,7 @@ All props are optional:
   initialTab="timeline"
   autoCaptureTaps={true}
   profileRoot={true}           // root render profiler (id "App")
-  modules={{ network: true, errors: true, performance: true, slowScreens: true }}
+  modules={{ network: true, errors: true, logs: true, performance: true, slowScreens: true }}
   network={{ captureBodies: true, maxBodyBytes: 32768, captureHeaders: true }}
   maxEntries={500}             // ring-buffer size per feed
   onProblem={report}           // FPS drops, freezes, memory jumps, slow renders and taps
@@ -124,6 +125,27 @@ never reach the panel, the export or a persisted session:
 > gate it behind `enabled={__DEV__}` or a staging-only flag rather than
 > shipping it to users. Set `network={{ captureBodies: false, captureHeaders:
 > false }}` if even that is too much.
+
+## Console logs
+
+With `modules.logs` on (the default) the five `console` methods are wrapped and
+every call is kept in the Logs tab, in the same order and with the arguments
+formatted the way a console would. The original method still runs, so Metro
+and the device log are unchanged. While `modules.errors` is on, `warn` and
+`error` also go on the Timeline.
+
+- **Bounded.** A message is cut to 2,000 characters and the feed keeps the last
+  500 lines (`maxEntries` applies). More than 500 lines in a second are
+  dropped, and one row says how many.
+- **Redacted.** Tokens, credentials and secret-looking keys are removed before
+  a line is stored. Free text cannot be reliably redacted: a secret written in
+  plain prose goes through, so keep the inspector to QA and staging builds.
+- **Saved with the session** (when `storage` is set): the last 200 lines. `warn`
+  and `error` keep their text (redacted, 300 characters); `log`, `info` and
+  `debug` keep only the level, time and screen, never the text.
+- **Off:** `modules={{ logs: false }}` stops the Logs capture. `console.warn`
+  and `console.error` stay wrapped while `modules.errors` is on, for the
+  Timeline.
 
 ## Release builds
 
@@ -247,6 +269,7 @@ previous?.reason;   // 'background' | 'checkpoint' | 'fatal' | 'stop' | 'manual'
 previous?.savedAt;
 previous?.events;   // timeline
 previous?.performance; previous?.network; previous?.screens;
+previous?.logs;     // last 200 console lines, text only for warn / error
 previous?.device; previous?.startup;
 ```
 
@@ -293,7 +316,7 @@ previous?.device; previous?.startup;
 
 **Pause** in the panel header freezes the session and turns the status card
 into a scrubber: drag along the track, or use the ‹ › buttons to jump between
-events. The Timeline, Network, Taps and Perf tabs show the state at that
+events. The Timeline, Network, Logs, Taps and Perf tabs show the state at that
 moment — the events and requests so far, the latest FPS and memory sample
 before it, requests still in flight as `pending`. **Go live** returns. The
 ticks on the track mark crashes, problems and screen changes; tapping near

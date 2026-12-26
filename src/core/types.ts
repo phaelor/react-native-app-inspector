@@ -34,6 +34,8 @@ export interface ModuleFlags {
   slowScreens?: boolean;
   /** Auto-capture tap-to-response latency via the root tap boundary. */
   taps?: boolean;
+  /** Capture `console.log/info/debug/warn/error` into the Logs tab. */
+  logs?: boolean;
 }
 
 /** Tuning for network body capture (JS path only — native takes precedence). */
@@ -363,6 +365,22 @@ export interface TimelineCorrelation {
   summary: string | null;
 }
 
+export type ConsoleLevel = 'log' | 'info' | 'debug' | 'warn' | 'error';
+
+/** One console call, formatted, redacted and capped. */
+export interface ConsoleLogEntry {
+  id: string;
+  /** Capture order; stable even when two calls share a timestamp. */
+  seq: number;
+  /** Epoch milliseconds. */
+  timestamp: number;
+  level: ConsoleLevel;
+  message: string;
+  screen?: string;
+  /** Set on the row that stands for lines dropped by the rate limit. */
+  skipped?: number;
+}
+
 /** Aggregated state suitable for export/sharing. */
 export interface InspectorSnapshot {
   network: NetworkLogEntry[];
@@ -373,6 +391,7 @@ export interface InspectorSnapshot {
   startup: StartupTimings;
   timeline: TimelineEvent[];
   screens: ScreenProfile[];
+  logs?: ConsoleLogEntry[];
   /** Epoch milliseconds when the snapshot was produced. */
   exportedAt: number;
 }

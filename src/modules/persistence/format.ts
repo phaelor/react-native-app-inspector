@@ -1,4 +1,5 @@
 import type {
+  ConsoleLogEntry,
   DeviceInfoSnapshot,
   NetworkLogEntry,
   PerformanceSample,
@@ -53,6 +54,7 @@ export interface PersistedSession {
   reason?: PersistReason;
   performance?: PerformanceSample[];
   network?: NetworkLogEntry[];
+  logs?: ConsoleLogEntry[];
   screens?: ScreenProfile[];
   device?: DeviceInfoSnapshot;
   startup?: StartupTimings;
@@ -72,6 +74,7 @@ export interface ParsedSession {
   events: TimelineEvent[];
   performance?: PerformanceSample[];
   network?: NetworkLogEntry[];
+  logs?: ConsoleLogEntry[];
   screens?: ScreenProfile[];
   device?: DeviceInfoSnapshot;
   startup?: StartupTimings;
@@ -84,6 +87,7 @@ export interface SessionInput {
   events: readonly TimelineEvent[];
   performance?: readonly PerformanceSample[];
   network?: readonly NetworkLogEntry[];
+  logs?: readonly ConsoleLogEntry[];
   screens?: readonly ScreenProfile[];
   startup?: StartupTimings;
   device?: DeviceInfoSnapshot | null;
@@ -93,7 +97,8 @@ export function isEmptySession(input: SessionInput): boolean {
   return (
     input.events.length === 0 &&
     !input.performance?.length &&
-    !input.network?.length
+    !input.network?.length &&
+    !input.logs?.length
   );
 }
 
@@ -532,6 +537,7 @@ export function parseSession(raw: string): ParsedSession | null {
   }
   parsed.performance = parseList(TRACKS.performance, value.performance);
   parsed.network = parseList(TRACKS.network, value.network);
+  parsed.logs = parseList(TRACKS.logs, value.logs);
   parsed.screens = parseFixed(value.screens, SCREENS_CAP, sanitizeScreen);
   parsed.startup = sanitizeStartup(value.startup) ?? undefined;
   parsed.device = sanitizeDevice(value.device) ?? undefined;
@@ -558,6 +564,7 @@ export function toPersistedSession(parsed: ParsedSession): PersistedSession {
     reason: parsed.reason,
     performance: parsed.performance?.slice(),
     network: parsed.network?.slice(),
+    logs: parsed.logs?.slice(),
     screens: parsed.screens?.slice(),
     device: parsed.device,
     startup: parsed.startup,

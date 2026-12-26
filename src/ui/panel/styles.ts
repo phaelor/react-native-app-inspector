@@ -1,6 +1,8 @@
-import { StyleSheet } from 'react-native';
+import { Platform, StyleSheet } from 'react-native';
 import { useTheme } from '../theme';
 import type { Theme } from '../theme';
+
+const MONO = Platform.select({ ios: 'Menlo', default: 'monospace' });
 
 /** Build the inspector stylesheet for a given theme. */
 export function makePanelStyles(t: Theme) {
@@ -28,7 +30,7 @@ export function makePanelStyles(t: Theme) {
     statusLabel: {
       fontSize: 10,
       fontWeight: '600',
-      color: t.faint,
+      color: t.muted,
       textTransform: 'uppercase',
       letterSpacing: 0.5,
     },
@@ -41,7 +43,7 @@ export function makePanelStyles(t: Theme) {
       paddingVertical: 10,
     },
     sectionTitle: {
-      color: t.faint,
+      color: t.muted,
       fontSize: 10,
       fontWeight: '700',
       textTransform: 'uppercase',
@@ -75,7 +77,7 @@ export function makePanelStyles(t: Theme) {
       textAlign: 'right',
     },
     empty: {
-      color: t.faint,
+      color: t.muted,
       fontSize: 13,
       paddingVertical: 10,
       lineHeight: 18,
@@ -124,9 +126,9 @@ export function makePanelStyles(t: Theme) {
       marginRight: 9,
     },
     eventTime: {
-      color: t.faint,
+      color: t.muted,
       fontSize: 11,
-      width: 46,
+      minWidth: 46,
       fontVariant: ['tabular-nums'],
     },
     tagChip: {
@@ -150,7 +152,7 @@ export function makePanelStyles(t: Theme) {
       flex: 1,
     },
     eventMeta: {
-      color: t.faint,
+      color: t.muted,
       fontSize: 11,
       fontVariant: ['tabular-nums'],
       marginLeft: 8,
@@ -159,6 +161,7 @@ export function makePanelStyles(t: Theme) {
     // Filter chips
     filterRow: {
       flexDirection: 'row',
+      flexWrap: 'wrap',
       gap: 6,
       marginBottom: 8,
     },
@@ -387,6 +390,26 @@ export function makePanelStyles(t: Theme) {
       paddingHorizontal: 16,
       paddingBottom: 10,
     },
+    tabOverflow: {
+      position: 'absolute',
+      top: 0,
+      bottom: 10,
+      width: 28,
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: t.bg,
+    },
+    tabOverflowStart: {
+      left: 8,
+    },
+    tabOverflowEnd: {
+      right: 8,
+    },
+    tabOverflowText: {
+      color: t.text,
+      fontSize: 22,
+      fontWeight: '700',
+    },
     tabPill: {
       flexDirection: 'row',
       alignItems: 'center',
@@ -413,7 +436,7 @@ export function makePanelStyles(t: Theme) {
       backgroundColor: t.bad,
       borderRadius: 9,
       minWidth: 18,
-      height: 18,
+      minHeight: 18,
       paddingHorizontal: 5,
       alignItems: 'center',
       justifyContent: 'center',
@@ -449,7 +472,7 @@ export function makePanelStyles(t: Theme) {
       marginBottom: 4,
     },
     chartLabel: {
-      color: t.faint,
+      color: t.muted,
       fontSize: 10,
       fontWeight: '700',
       textTransform: 'uppercase',
@@ -532,7 +555,7 @@ export function makePanelStyles(t: Theme) {
     codeText: {
       color: t.muted,
       fontSize: 11,
-      fontFamily: 'Courier',
+      fontFamily: MONO,
       lineHeight: 15,
     },
 
@@ -551,9 +574,9 @@ export function makePanelStyles(t: Theme) {
       fontWeight: '600',
     },
     storagePreview: {
-      color: t.faint,
+      color: t.muted,
       fontSize: 11,
-      fontFamily: 'Courier',
+      fontFamily: MONO,
       marginTop: 2,
     },
     sectionHeaderRow: {
@@ -609,6 +632,62 @@ export function makePanelStyles(t: Theme) {
       fontSize: 12,
       fontWeight: '700',
     },
+    // Logs tab
+    logRow: {
+      flexDirection: 'row',
+      alignItems: 'flex-start',
+      gap: 8,
+      paddingVertical: 8,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: t.divider,
+    },
+    logTime: {
+      color: t.muted,
+      fontSize: 11,
+      minWidth: 54,
+      paddingTop: 2,
+      fontVariant: ['tabular-nums'],
+    },
+    levelChip: {
+      borderRadius: 6,
+      paddingVertical: 2,
+      paddingHorizontal: 6,
+      minWidth: 46,
+      alignItems: 'center',
+      marginTop: 1,
+    },
+    levelChipText: {
+      fontSize: 9,
+      fontWeight: '800',
+      letterSpacing: 0.3,
+    },
+    logMessage: {
+      flex: 1,
+      color: t.text,
+      fontSize: 12,
+      lineHeight: 16,
+    },
+    logsToolbar: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      alignItems: 'center',
+      gap: 6,
+      marginBottom: 8,
+    },
+    newPill: {
+      position: 'absolute',
+      top: 8,
+      alignSelf: 'center',
+      backgroundColor: t.accent,
+      borderRadius: 14,
+      paddingVertical: 6,
+      paddingHorizontal: 14,
+    },
+    newPillText: {
+      color: t.accentText,
+      fontSize: 12,
+      fontWeight: '700',
+    },
     valueEditor: {
       backgroundColor: t.surface,
       borderRadius: 8,
@@ -617,7 +696,7 @@ export function makePanelStyles(t: Theme) {
       marginBottom: 8,
       color: t.text,
       fontSize: 11,
-      fontFamily: 'Courier',
+      fontFamily: MONO,
       lineHeight: 15,
       minHeight: 120,
       textAlignVertical: 'top',

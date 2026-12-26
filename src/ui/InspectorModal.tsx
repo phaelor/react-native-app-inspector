@@ -28,6 +28,8 @@ import { useModalInsets } from './useModalInsets';
 import { markInspectorUiRender } from './uiRenderMark';
 import { TimelineTab } from './panel/TimelineTab';
 import { NetworkTab, isFailedRequest } from './panel/NetworkTab';
+import { LogsTab } from './panel/LogsTab';
+import { EMPTY_LOGS, countProblems } from './panel/logsView';
 import { InteractionsTab } from './panel/InteractionsTab';
 import { PerformanceTab } from './panel/PerformanceTab';
 import { ScreensTab } from './panel/ScreensTab';
@@ -36,11 +38,13 @@ import { StartupTab } from './panel/StartupTab';
 import { StatusStrip } from './panel/StatusStrip';
 import { ReplayCard } from './panel/ReplayCard';
 import { ReplayNote } from './panel/ReplayNote';
+import { TabOverflowHint, useTabOverflow } from './panel/TabOverflowHint';
 import { usePanelStyles } from './panel/styles';
 
 type Tab =
   | 'timeline'
   | 'network'
+  | 'logs'
   | 'interactions'
   | 'performance'
   | 'screens'
@@ -48,13 +52,14 @@ type Tab =
   | 'startup'
   | 'settings';
 
-const TABS: Array<{ key: Tab; label: string }> = [
-  { key: 'timeline', label: 'Timeline' },
-  { key: 'network', label: 'Network' },
-  { key: 'interactions', label: 'Taps' },
+const TABS: Array<{ key: Tab; label: string; searchPlaceholder?: string }> = [
+  { key: 'timeline', label: 'Timeline', searchPlaceholder: 'Search events…' },
+  { key: 'network', label: 'Network', searchPlaceholder: 'Search requests…' },
+  { key: 'logs', label: 'Logs', searchPlaceholder: 'Search logs' },
+  { key: 'interactions', label: 'Taps', searchPlaceholder: 'Search taps…' },
   { key: 'performance', label: 'Perf' },
   { key: 'screens', label: 'Screens' },
-  { key: 'storage', label: 'Storage' },
+  { key: 'storage', label: 'Storage', searchPlaceholder: 'Search keys…' },
   { key: 'startup', label: 'Startup' },
   { key: 'settings', label: 'Settings' },
 ];
@@ -63,6 +68,7 @@ const TABS: Array<{ key: Tab; label: string }> = [
 const TAB_REPLAY: Record<Tab, 'asOf' | 'session' | 'live'> = {
   timeline: 'asOf',
   network: 'asOf',
+  logs: 'asOf',
   interactions: 'asOf',
   performance: 'asOf',
   screens: 'session',
@@ -95,6 +101,11 @@ function replayNote(
       ? 'Requests still pending when the session ended were not recorded.'
       : 'Requests still pending at pause are not shown.';
   }
+  if (tab === 'logs') {
+    return mode === 'previous' && saved?.present.logs
+      ? 'Only warnings and errors are saved with their text.'
+      : null;
+  }
   if (TAB_REPLAY[tab] === 'live') {
     return 'Live data: read from the device now, not from the selected moment.';
   }
@@ -118,6 +129,7 @@ function replayNote(
 const LIST_TABS: ReadonlyArray<Tab> = [
   'timeline',
   'network',
+  'logs',
   'interactions',
   'storage',
 ];
@@ -335,6 +347,7 @@ export function InspectorModal({
   const [tab, setTab] = useState<Tab>(initialTab);
   const [search, setSearch] = useState('');
   const [detailId, setDetailId] = useState<string | null>(null);
+  const tabStrip = useTabOverflow(tab, visible);
 
   // A search or a detail belongs to the session it was made in.
   const previous = usePreviousSession();
@@ -366,6 +379,7 @@ export function InspectorModal({
           timeline: source.data.timeline.length,
           network: source.data.network.length,
           performance: source.data.performance.length,
+          logs: source.data.logs.length,
         },
       },
     [source, mode],
@@ -445,9 +459,12 @@ export function InspectorModal({
     !replay.openedPrevious &&
     previous.status === 'ready' &&
     crashed;
+  const logs = state.logs ?? EMPTY_LOGS;
+  const logProblems = useMemo(() => countProblems(logs), [logs]);
   const tabCounts: Partial<Record<Tab, number>> = {
     timeline: state.timeline.filter((e) => e.severity === 'error').length,
     network: state.network.filter(isFailedRequest).length,
+    logs: logProblems,
   };
 
   return (
@@ -525,7 +542,16 @@ export function InspectorModal({
         )}
 
         <View style={styles.tabsRow}>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+          <ScrollView
+            ref={tabStrip.scrollRef}
+            testID="inspector-tabs"
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            onLayout={tabStrip.onLayout}
+            onContentSizeChange={tabStrip.onContentSizeChange}
+            onScroll={tabStrip.onScroll}
+            scrollEventThrottle={32}
+          >
             {TABS.map(({ key, label }) => {
               const count = tabCounts[key] ?? 0;
               return (
@@ -534,6 +560,7 @@ export function InspectorModal({
                   accessibilityRole="button"
                   accessibilityState={{ selected: tab === key }}
                   onPress={() => selectTab(key)}
+                  onLayout={tabStrip.onItemLayout(key)}
                   style={[styles.tabPill, tab === key && styles.tabPillActive]}
                 >
                   <Text
@@ -553,22 +580,19 @@ export function InspectorModal({
               );
             })}
           </ScrollView>
+          {tabStrip.edges.start ? <TabOverflowHint edge="start" /> : null}
+          {tabStrip.edges.end ? <TabOverflowHint edge="end" /> : null}
         </View>
 
         {searchable ? (
           <View style={styles.body}>
             <TextInput
               style={styles.search}
+              testID={`inspector-${tab}-search`}
               placeholder={
-                tab === 'network'
-                  ? 'Search requests…'
-                  : tab === 'interactions'
-                    ? 'Search taps…'
-                    : tab === 'storage'
-                      ? 'Search keys…'
-                      : 'Search events…'
+                TABS.find((entry) => entry.key === tab)?.searchPlaceholder
               }
-              placeholderTextColor={theme.faint}
+              placeholderTextColor={theme.muted}
               value={search}
               onChangeText={setSearch}
               autoCapitalize="none"
@@ -622,6 +646,15 @@ export function InspectorModal({
             // Only an unfinished row depends on the exact moment; the tab
             // stays still for the rest.
             t={pending.length > 0 ? t : undefined}
+            selectedId={detailId}
+            onSelect={setDetailId}
+          />
+        )}
+        {tab === 'logs' && (
+          <LogsTab
+            state={state}
+            search={search}
+            view={view}
             selectedId={detailId}
             onSelect={setDetailId}
           />

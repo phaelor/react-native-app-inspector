@@ -10,8 +10,10 @@ import type { ReplayView } from './view';
 export function useScrollToNewest<T>(
   view: ReplayView | undefined,
   topId: string | undefined,
+  shared?: RefObject<FlatList<T> | null>,
 ): RefObject<FlatList<T> | null> {
-  const list = useRef<FlatList<T>>(null);
+  const own = useRef<FlatList<T>>(null);
+  const list = shared ?? own;
   const shown = useRef({ view, topId });
   useEffect(() => {
     const before = shown.current;
@@ -19,6 +21,6 @@ export function useScrollToNewest<T>(
     if (view && before.view === view && before.topId !== topId) {
       list.current?.scrollToOffset({ offset: 0, animated: false });
     }
-  }, [view, topId]);
+  }, [view, topId, list]);
   return list;
 }

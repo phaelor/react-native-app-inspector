@@ -274,7 +274,7 @@ export function StorageTab({
           >
             <View style={styles.bodyFill}>
               <Text
-                style={[styles.storageKey, dimmed && { color: theme.faint }]}
+                style={[styles.storageKey, dimmed && { color: theme.muted }]}
                 numberOfLines={1}
               >
                 {item.key}

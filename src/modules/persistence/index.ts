@@ -41,6 +41,7 @@ type TimerHandle = ReturnType<typeof setTimeout>;
 interface Written {
   events: SessionInput['events'];
   network: SessionInput['network'];
+  logs: SessionInput['logs'];
   startup: SessionInput['startup'];
   device: SessionInput['device'];
   performance: SessionInput['performance'];
@@ -50,6 +51,7 @@ function coverage(input: SessionInput): Written {
   return {
     events: input.events,
     network: input.network,
+    logs: input.logs,
     startup: input.startup,
     device: input.device,
     performance: input.performance,
@@ -60,6 +62,7 @@ function sameContent(a: Written, b: Written): boolean {
   return (
     a.events === b.events &&
     a.network === b.network &&
+    a.logs === b.logs &&
     a.startup === b.startup &&
     a.device === b.device
   );

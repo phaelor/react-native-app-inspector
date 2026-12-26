@@ -1,5 +1,6 @@
 import type {
   ActionLogEntry,
+  ConsoleLogEntry,
   DeviceInfoSnapshot,
   NetworkLogEntry,
   PerformanceSample,
@@ -19,6 +20,7 @@ export interface InspectorState {
   startup: StartupTimings;
   timeline: TimelineEvent[];
   screens: ScreenProfile[];
+  logs?: ConsoleLogEntry[];
 }
 
 type Listener = (state: InspectorState) => void;
@@ -33,6 +35,7 @@ function emptyState(): InspectorState {
     startup: { marks: [] },
     timeline: [],
     screens: [],
+    logs: [],
   };
 }
 
@@ -97,6 +100,27 @@ export class InspectorStore {
       ...this.state,
       performance: this.appended(this.state.performance, sample),
     };
+    this.emit();
+  }
+
+  /** One batch per publish: a single copy however many lines arrived. */
+  pushLogs(entries: readonly ConsoleLogEntry[]): void {
+    if (entries.length === 0) {
+      return;
+    }
+    const merged = (this.state.logs ?? []).concat(entries);
+    this.state = {
+      ...this.state,
+      logs:
+        merged.length > this.maxEntries
+          ? merged.slice(merged.length - this.maxEntries)
+          : merged,
+    };
+    this.emit();
+  }
+
+  clearLogs(): void {
+    this.state = { ...this.state, logs: [] };
     this.emit();
   }
 

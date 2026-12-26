@@ -14,8 +14,8 @@
   the background save; AsyncStorage may not finish it before the app is
   suspended.
 - **Session replay: Pause becomes a scrubber over the session.** Drag a
-  track or step between events, and the Timeline, Network, Taps and Perf
-  tabs show the state at that moment, with requests still in flight marked
+  track or step between events, and the Timeline, Network, Logs, Taps
+  and Perf tabs show the state at that moment, with requests still in flight marked
   `pending`. **Settings → Previous session** opens the saved session in the
   same scrubber, and the Timeline offers it after a crash, so the seconds
   before it can be scrubbed. A saved session has no bodies, headers or cURL
@@ -30,6 +30,15 @@
   are not reported while the panel is open or just after a save.
   `slow-render` needs a development build. Keep a `default` branch for kinds
   added later. New exported type: `InspectorProblem`.
+- **Logs tab captures `console.log`, `info`, `debug`, `warn` and `error`.**
+  Newest first, with a level filter, search, a detail view and copy. Warnings
+  and errors count on the tab. Lines are redacted, cut to 2,000 characters
+  and rate limited; the original console methods still run. Switch it off
+  with `modules={{ logs: false }}`.
+- **Saved sessions keep recent warn/error lines and log metadata.**
+  `PersistedSession.logs` holds the last 200 lines: `warn` and `error` with
+  their text (redacted, 300 characters), `log`, `info` and `debug` as level,
+  time and screen only.
 
 ### Changed
 
@@ -47,6 +56,12 @@
 - **`PerformanceSample` has an optional `screen`.** The screen that was
   active when the sample was taken, filled in on new samples and saved with
   them. The saved `reason` is typed as `PersistedSession['reason']`.
+- **Existing tabs: readable muted text, monospace on both platforms, copy
+  failure shown.** Dim text uses the muted colour (it failed contrast),
+  code uses Menlo on iOS and the system monospace on Android (`Courier` is
+  iOS-only), the copy chip says "Copy failed" when the clipboard refuses,
+  filter chips wrap at large font sizes, and the tab strip shows a chevron
+  where more tabs are hidden.
 
 ### Fixed
 

@@ -180,7 +180,7 @@ function NetworkDetail({
           </View>
         </>
       ) : (
-        <Text style={[styles.empty, { color: theme.faint }]}>
+        <Text style={[styles.empty, { color: theme.muted }]}>
           No response body captured.
         </Text>
       )}

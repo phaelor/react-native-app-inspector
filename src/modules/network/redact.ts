@@ -295,40 +295,64 @@ const SCHEME_WORD =
 const REDACTED_AHEAD = /^\s{1,8}\[redacted\]/;
 // A hyphen is a word boundary, so `\b` would restart the scan at every `-`.
 const JWT = /(^|[^\w-])eyJ[\w-]{5,}\.[\w-]{5,}\.[\w-]*/g;
-const KEY_START = /([\w.-]{1,64})\s{0,4}[=:]\s{0,4}["']?/g;
+// The quote may be escaped: the text may already have been through JSON.stringify.
+const KEY_START = /([\w.-]{1,64})\s{0,4}[=:]\s{0,4}(\\{0,8}["'])?/g;
 const VALUE = /[^\s&"',;]+/y;
 const JSON_PAIR =
-  /(["'])([\w.-]{1,64})\1(\s{0,4}:\s{0,4})(?:"([^"]*)"|'([^']*)'|([\w.+-]{1,200}))/g;
+  /(["'])([\w.-]{1,64})\1(\s{0,4}:\s{0,4})(?:"((?:[^"\\]|\\[\s\S])*)(?:"|\\?$)|'((?:[^'\\]|\\[\s\S])*)(?:'|\\?$)|([\w.+-]{1,200}))/g;
+// The same key inside JSON text that was stringified again: `\"token\":\"x\"`.
+const ESCAPED_KEY =
+  /(?<!\\)(\\{1,8}["'])([\w.-]{1,64})\1\s{0,4}:\s{0,4}(\\{1,8}["'])?/g;
+
+/** End of a value opened by `quote`: its closing quote, or the end of the line. */
+function quotedEnd(text: string, start: number, quote: string): number {
+  const newline = text.indexOf('\n', start);
+  const line = text.slice(start, newline === -1 ? text.length : newline);
+  let at = line.indexOf(quote);
+  // A deeper-escaped quote belongs to the value.
+  while (at > 0 && line[at - 1] === '\\') {
+    at = line.indexOf(quote, at + 1);
+  }
+  return start + (at === -1 ? line.length : at);
+}
+
+function valueEnd(text: string, start: number, quote?: string): number {
+  if (quote) {
+    return quotedEnd(text, start, quote);
+  }
+  VALUE.lastIndex = start;
+  return start + (VALUE.exec(text)?.[0].length ?? 0);
+}
 
 /**
  * Secret `key=value` / `key: value` pairs. Scanned by hand rather than with
  * one regex so that a non-secret key (`failed: password=x`) does not swallow
  * the pair behind it.
  */
-function redactKeyValues(text: string): string {
+function redactPairsAt(
+  pattern: RegExp,
+  keyGroup: number,
+  text: string,
+): string {
   let out = '';
   let copied = 0;
-  KEY_START.lastIndex = 0;
-  for (let m = KEY_START.exec(text); m; m = KEY_START.exec(text)) {
+  pattern.lastIndex = 0;
+  for (let m = pattern.exec(text); m; m = pattern.exec(text)) {
+    if (!isSecretKey(m[keyGroup] ?? '')) {
+      continue;
+    }
     const start = m.index + m[0].length;
-    if (!isSecretKey(m[1] ?? '')) {
-      continue;
-    }
-    VALUE.lastIndex = start;
-    const value = VALUE.exec(text)?.[0];
-    if (value === undefined) {
-      continue;
-    }
-    const end = start + value.length;
+    const end = valueEnd(text, start, m[keyGroup + 1]);
     if (
-      SCHEME_WORD.test(value) &&
-      REDACTED_AHEAD.test(text.slice(end, end + 12))
+      end === start ||
+      (SCHEME_WORD.test(text.slice(start, end)) &&
+        REDACTED_AHEAD.test(text.slice(end, end + 12)))
     ) {
       continue;
     }
     out += text.slice(copied, start) + REDACTED;
     copied = end;
-    KEY_START.lastIndex = end;
+    pattern.lastIndex = end;
   }
   return out + text.slice(copied);
 }
@@ -354,7 +378,12 @@ export function redactText(text: string): string {
         `${prefix}${scheme} ${REDACTED}`,
     )
     .replace(JWT, (_match, prefix: string) => `${prefix}${REDACTED}`);
-  return redactKeyValues(scrubbed).replace(
+  const pairs = redactPairsAt(
+    ESCAPED_KEY,
+    2,
+    redactPairsAt(KEY_START, 1, scrubbed),
+  );
+  return pairs.replace(
     JSON_PAIR,
     (
       match,
@@ -446,4 +475,233 @@ function capStructured(value: unknown, maxBytes: number): unknown {
     return truncate(String(value), maxBytes);
   }
   return serialized.length <= maxBytes ? value : truncate(serialized, maxBytes);
+}
+
+/** What lands on the timeline, in the Logs tab and on disk for one message. */
+export const MAX_MESSAGE_CHARS = 2000;
+/** Bounds the scrub itself: nothing past this could survive the cap anyway. */
+const MAX_SCRUBBED_INPUT_CHARS = 20_000;
+
+export function scrubText(
+  text: string,
+  maxChars: number = MAX_MESSAGE_CHARS,
+): string {
+  return truncate(
+    redactText(text.slice(0, MAX_SCRUBBED_INPUT_CHARS)),
+    maxChars,
+  );
+}
+
+const MAX_URL_CHARS = 4096;
+const UNREADABLE = '[unreadable]';
+
+/**
+ * A URL, or a path, from outside the library: userinfo, secret query and
+ * fragment values and opaque path segments are scrubbed. Never throws.
+ */
+export function redactUrlLike(url: string): string {
+  try {
+    return truncate(
+      scrubPersistedUrl(url.slice(0, MAX_URL_CHARS + 1)),
+      MAX_URL_CHARS,
+    );
+  } catch {
+    return UNREADABLE;
+  }
+}
+
+const MAX_DEPTH = 4;
+const MAX_NODES = 200;
+const MAX_KEYS = 30;
+const MAX_ITEMS = 30;
+const MAX_KEY_CHARS = 100;
+/** Text scrubbed per value, so many long strings cannot stall the caller. */
+const MAX_TOTAL_CHARS = 40_000;
+
+interface BoundedState {
+  nodes: number;
+  chars: number;
+  /** Objects being walked now: a repeat on this path is a cycle. */
+  path: object[];
+}
+
+function leafText(text: string, state: BoundedState): string {
+  if (text === '') {
+    return text;
+  }
+  const left = MAX_TOTAL_CHARS - state.chars;
+  if (left <= 0) {
+    return TRUNCATED_SUFFIX;
+  }
+  state.chars += Math.min(text.length, MAX_SCRUBBED_INPUT_CHARS);
+  return text.length > left
+    ? scrubText(text.slice(0, left)) + TRUNCATED_SUFFIX
+    : scrubText(text);
+}
+
+function ownData(target: object, key: string): unknown {
+  const descriptor = Object.getOwnPropertyDescriptor(target, key);
+  return descriptor && 'value' in descriptor ? descriptor.value : undefined;
+}
+
+/** First data value of `key` up the prototype chain; accessors are never called. */
+function inheritedData(start: object | null, key: string): unknown {
+  let current = start;
+  for (let hops = 0; current !== null && hops < 8; hops++) {
+    const found = ownData(current, key);
+    if (found !== undefined) {
+      return found;
+    }
+    current = Object.getPrototypeOf(current) as object | null;
+  }
+  return undefined;
+}
+
+function define(target: object, key: string, value: unknown): void {
+  // Assignment would hit the `__proto__` setter; this makes a plain own property.
+  Object.defineProperty(target, key.slice(0, MAX_KEY_CHARS), {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
+function readProperty(
+  owner: object,
+  key: string,
+  depth: number,
+  state: BoundedState,
+): unknown {
+  const descriptor = Object.getOwnPropertyDescriptor(owner, key);
+  if (!descriptor) {
+    return undefined;
+  }
+  return 'value' in descriptor
+    ? visit(descriptor.value, depth, state)
+    : '[Getter]';
+}
+
+function visitObject(
+  value: object,
+  depth: number,
+  state: BoundedState,
+): unknown {
+  if (state.path.includes(value)) {
+    return '[circular]';
+  }
+  if (value instanceof Error) {
+    const name = inheritedData(value, 'name');
+    const message = inheritedData(value, 'message');
+    const label = typeof name === 'string' ? name : 'Error';
+    return leafText(
+      typeof message === 'string' && message ? `${label}: ${message}` : label,
+      state,
+    );
+  }
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime())
+      ? '[Invalid Date]'
+      : value.toISOString();
+  }
+
+  const isArray = Array.isArray(value);
+  const proto = Object.getPrototypeOf(value) as object | null;
+  if (!isArray && proto !== Object.prototype && proto !== null) {
+    // Map, Set, typed arrays, class instances: no keys read, no toString.
+    const ctor = inheritedData(proto, 'constructor');
+    const name = typeof ctor === 'function' ? ownData(ctor, 'name') : undefined;
+    return `${typeof name === 'string' && name ? name.slice(0, 60) : 'Object'} {…}`;
+  }
+  if (depth >= MAX_DEPTH) {
+    return isArray ? '[Array]' : '[Object]';
+  }
+
+  state.path.push(value);
+  try {
+    if (isArray) {
+      const items: unknown[] = [];
+      const length = (value as unknown[]).length;
+      const shown = Math.min(length, MAX_ITEMS);
+      for (let index = 0; index < shown; index++) {
+        const item = readProperty(value, String(index), depth + 1, state);
+        items.push(item === undefined ? null : item);
+      }
+      if (length > shown) {
+        items.push(`…${length - shown} more`);
+      }
+      return items;
+    }
+
+    const out: Record<string, unknown> = {};
+    let count = 0;
+    for (const key in value) {
+      if (!Object.prototype.hasOwnProperty.call(value, key)) {
+        continue;
+      }
+      if (count === MAX_KEYS) {
+        define(out, '…', 'more keys');
+        break;
+      }
+      count++;
+      define(
+        out,
+        key,
+        isSecretKey(key)
+          ? REDACTED
+          : readProperty(value, key, depth + 1, state),
+      );
+    }
+    return out;
+  } finally {
+    state.path.pop();
+  }
+}
+
+function visit(value: unknown, depth: number, state: BoundedState): unknown {
+  if (++state.nodes > MAX_NODES) {
+    return '[truncated]';
+  }
+  try {
+    switch (typeof value) {
+      case 'string':
+        return leafText(value, state);
+      case 'number':
+        return Number.isFinite(value) ? value : String(value);
+      case 'boolean':
+      case 'undefined':
+        return value;
+      case 'bigint':
+        return `${value}n`;
+      case 'symbol':
+        return value.toString();
+      case 'function': {
+        const name = ownData(value, 'name');
+        return `[Function${typeof name === 'string' && name ? ` ${name.slice(0, 60)}` : ''}]`;
+      }
+      default:
+        return value === null || typeof value !== 'object'
+          ? null
+          : visitObject(value, depth, state);
+    }
+  } catch {
+    // A throwing Proxy trap, getter on a prototype or revoked proxy.
+    return UNREADABLE;
+  }
+}
+
+/**
+ * Copies an arbitrary value into plain, JSON-safe data of bounded size:
+ * depth 4, 200 nodes, 30 keys and 30 items per container. Reads own data
+ * properties only (an accessor prints `[Getter]`), never calls `toString`,
+ * and never throws. Secret keys have their value replaced with
+ * {@link REDACTED}. Unlike {@link redactValue} this is safe on input the app
+ * does not control: cycles, hostile Proxies, a `__proto__` key, huge arrays.
+ */
+export function redactBounded(value: unknown): unknown {
+  return visit(value, 0, {
+    nodes: 0,
+    chars: 0,
+    path: [],
+  });
 }
