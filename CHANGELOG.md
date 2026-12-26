@@ -172,6 +172,9 @@
 - **Timeline causes without a duration no longer print `(undefinedms)`.** A
   render or network row added through `getTimeline().add()` without
   `durationMs` is now named without one.
+- **The cause card on Timeline names at most three causes.** After many
+  requests in a row it listed every one and filled the screen. The rest are
+  now summed up as "and N more".
 
 ## 0.3.1 — 2026-11-26
 
