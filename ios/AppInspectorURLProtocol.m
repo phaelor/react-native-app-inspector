@@ -294,10 +294,19 @@ static void AppInspectorInstallProtocolClassesHook(void) {
   if (data.length == 0) {
     return nil;
   }
-  NSData *capped = data.length > sMaxBodyBytes
-                       ? [data subdataWithRange:NSMakeRange(0, sMaxBodyBytes)]
-                       : data;
-  return [[NSString alloc] initWithData:capped encoding:NSUTF8StringEncoding];
+  NSUInteger length = MIN(data.length, sMaxBodyBytes);
+  // A body cut at the cap can end inside a UTF-8 character of up to four bytes,
+  // and then does not decode at all.
+  NSUInteger maxTrim = data.length >= sMaxBodyBytes ? MIN(length, 3) : 0;
+  for (NSUInteger trim = 0; trim <= maxTrim; trim++) {
+    NSData *kept = [data subdataWithRange:NSMakeRange(0, length - trim)];
+    NSString *text = [[NSString alloc] initWithData:kept
+                                           encoding:NSUTF8StringEncoding];
+    if (text) {
+      return text;
+    }
+  }
+  return nil;
 }
 
 - (void)reportCompletion {

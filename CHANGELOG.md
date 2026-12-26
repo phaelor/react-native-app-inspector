@@ -136,6 +136,10 @@
 - **`Bearer …` text and JWTs in a body are redacted under any key.** Bodies,
   Redux actions, `trackAction` data and error data were redacted by key name
   only, so a token under an ordinary key such as `note` was shown.
+- **iOS: a long non-Latin body no longer goes missing.** A body cut at
+  `maxBodyBytes` in the middle of a character, common with Cyrillic text or
+  emoji, was dropped whole. The incomplete character is now left out. Rebuild
+  the app to pick this up.
 - **Cut request bodies, multipart forms and JSON in URLs are redacted.** A
   JSON body the native layer cut at `maxBodyBytes` no longer parsed and was
   shown whole, so a `"password":"hun` cut in the middle of a value reached
