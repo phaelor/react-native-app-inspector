@@ -3,6 +3,7 @@ import type { NativeMetricsProvider } from '../src/core';
 import type { NativeNetworkEvent } from '../src/core/types';
 import {
   mapMultipart,
+  REDACTED,
   redactHeaders,
   redactJsonText,
   redactUrl,
@@ -446,5 +447,51 @@ describe('through the capture paths', () => {
     expect(JSON.stringify(entry)).not.toContain(SECRET);
     expect(JSON.stringify(entry)).not.toContain('hunte');
     expect(entry?.requestBody).toBe('{"password":"[redacted]"');
+  });
+});
+
+describe('tokens under an ordinary key', () => {
+  const JWT_TEXT = `eyJhbGciOiJIUzI1NiJ9.${SECRET}abcdef.sig12345`;
+  const bearer = `Bearer ${SECRET}12345678`;
+
+  it.each([
+    ['parsed JSON', `{"note":"${bearer}","list":["${JWT_TEXT}"]}`],
+    ['cut JSON', `{"note":"${bearer}","jot":"${JWT_TEXT}","x":`],
+    ['variables sent as text', `{"variables":"{\\"note\\":\\"${bearer}\\"}"}`],
+    [
+      'multipart',
+      `--b\r\nContent-Disposition: form-data; name="note"\r\n\r\n${bearer}\r\n--b--`,
+    ],
+    ['form', `a=1&note=${JWT_TEXT}`],
+    ['plain text', `sent ${bearer} and ${JWT_TEXT}`],
+  ])('masks Bearer text and JWTs in %s', (_name, body) => {
+    const out = JSON.stringify(sanitizeBody(body));
+    expect(out).toContain(REDACTED);
+    expect(out).not.toContain(SECRET);
+  });
+
+  it('masks them in an object body without changing it', () => {
+    const body = { note: bearer, id: 7 };
+    expect(sanitizeBody(body)).toEqual({ note: `Bearer ${REDACTED}`, id: 7 });
+    expect(body.note).toBe(bearer);
+  });
+
+  it.each(['Bearer ', 'eyJ', 'eyJaaaaaa.', ' eyJaaaaaa.', '-'])(
+    'stays linear on a body of repeated %j',
+    (piece) => {
+      const body = piece.repeat(Math.ceil(300_000 / piece.length));
+      const start = Date.now();
+      sanitizeBody({ note: body }, 1_000_000);
+      expect(Date.now() - start).toBeLessThan(500);
+    },
+  );
+
+  it('leaves ordinary values alone', () => {
+    const body = {
+      plan: 'Basic Subscription',
+      text: 'the bearer of bad news',
+      version: '1.2.3',
+    };
+    expect(sanitizeBody(body)).toEqual(body);
   });
 });

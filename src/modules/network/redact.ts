@@ -88,11 +88,32 @@ function isSecretQueryKey(key: string): boolean {
   return SECRET_QUERY_KEYS.has(normalizeKey(key)) || isSecretKey(key);
 }
 
-/** Deep-copy `value`, replacing secret keys' values with {@link REDACTED}. */
+const BEARER =
+  /(?<![\w-])(Bearer|bearer|BEARER)[\s:]{1,8}["']?[A-Za-z0-9._~+/=-]{8,}/g;
+// A hyphen is a word boundary, so `\b` would restart the scan at every `-`.
+const JWT = /(^|[^\w-])eyJ[\w-]{5,}\.[\w-]{5,}\.[\w-]*/g;
+
+/**
+ * Mask what is a token whatever its key. `Basic …` is left out: in a body it is
+ * more often a plan name than a credential.
+ */
+function redactTokens(text: string): string {
+  return text
+    .replace(BEARER, (_match, scheme: string) => `${scheme} ${REDACTED}`)
+    .replace(JWT, (_match, prefix: string) => `${prefix}${REDACTED}`);
+}
+
+/**
+ * Deep-copy `value`, replacing secret keys' values with {@link REDACTED} and
+ * masking tokens inside the other strings.
+ */
 export function redactValue(
   value: unknown,
   seen = new WeakSet<object>(),
 ): unknown {
+  if (typeof value === 'string') {
+    return redactTokens(value);
+  }
   if (value === null || typeof value !== 'object') {
     return value;
   }
@@ -526,8 +547,6 @@ const AUTHORIZATION_SCHEME =
 const SCHEME_WORD =
   /^(?:bearer|basic|token|digest|negotiate|apikey|hawk|hmac|oauth)$/i;
 const REDACTED_AHEAD = /^\s{1,8}\[redacted\]/;
-// A hyphen is a word boundary, so `\b` would restart the scan at every `-`.
-const JWT = /(^|[^\w-])eyJ[\w-]{5,}\.[\w-]{5,}\.[\w-]*/g;
 // The quote may be escaped: the text may already have been through JSON.stringify.
 const KEY_START = /([\w.-]{1,64})\s{0,4}[=:]\s{0,4}(\\{0,8}["'])?/g;
 const VALUE = /[^\s&"',;]+/y;
@@ -797,9 +816,10 @@ function redactKept(
   maxBytes: number,
   redact: (text: string) => string,
 ): string {
+  const scrub = (kept: string): string => redactTokens(redact(kept));
   return text.length > maxBytes
-    ? redact(text.slice(0, maxBytes)).slice(0, maxBytes) + TRUNCATED_SUFFIX
-    : truncate(redact(text), maxBytes);
+    ? scrub(text.slice(0, maxBytes)).slice(0, maxBytes) + TRUNCATED_SUFFIX
+    : truncate(scrub(text), maxBytes);
 }
 
 /** Redact and size-cap one captured body. Empty bodies yield `undefined`. */
@@ -842,12 +862,12 @@ export function sanitizeBody(
   }
   const form = mapMultipart(body, redactFormField);
   if (form !== null) {
-    return truncate(form, maxBytes);
+    return truncate(redactTokens(form), maxBytes);
   }
   if (FORM_BODY.test(text)) {
     return redactKept(body, maxBytes, redactFormBody);
   }
-  return truncate(body, maxBytes);
+  return redactKept(body, maxBytes, (kept) => kept);
 }
 
 /** Past the cap, degrade to a truncated string so one body can't pin MBs. */

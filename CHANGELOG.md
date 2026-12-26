@@ -133,6 +133,9 @@
 - **The likely cause of a slow render no longer lists the enclosing
   component's render.** When both finished in the same millisecond, the
   outer render counted as a cause of the inner one.
+- **`Bearer …` text and JWTs in a body are redacted under any key.** Bodies,
+  Redux actions, `trackAction` data and error data were redacted by key name
+  only, so a token under an ordinary key such as `note` was shown.
 - **Cut request bodies, multipart forms and JSON in URLs are redacted.** A
   JSON body the native layer cut at `maxBodyBytes` no longer parsed and was
   shown whole, so a `"password":"hun` cut in the middle of a value reached

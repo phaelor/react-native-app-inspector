@@ -125,7 +125,9 @@ never reach the panel, the export or a persisted session:
   as `[file]`), inside JSON in a query parameter or form field such as
   `variables=`, and inside GraphQL `variables` sent as a JSON string.
   A value written into the query text itself (`login(password: "…")`) is not
-  masked in the Network tab: pass secrets as variables.
+  masked in the Network tab: pass secrets as variables;
+- `Bearer …` text and JWTs anywhere in a body, whatever the key. `Basic …`
+  outside a header is not masked.
 
 > **It is still your real traffic.** Anything not on that list — order
 > contents, e-mail addresses, whatever your API returns — is shown in full to
