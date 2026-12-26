@@ -327,3 +327,52 @@ describe('a phone on its side', () => {
     expect(screen.UNSAFE_getAllByType(LargeTitle)).toHaveLength(1);
   });
 });
+
+describe('what real touches found', () => {
+  it('names the screen the app is on after a tap that left another one', () => {
+    act(() => {
+      const timeline = AppInspector.getTimeline();
+      timeline.trackNavigation('Product');
+      timeline.trackNavigation('Catalog');
+      timeline.add({
+        type: 'interaction',
+        label: 'product-back',
+        durationMs: 31,
+        screen: 'Product',
+      });
+    });
+    render(<InspectorModal visible />);
+    expect(screen.getByTestId('inspector-hub-subtitle')).toHaveTextContent(
+      /on Catalog$/,
+    );
+  });
+
+  it('keeps the cause card above the timeline to the three main causes', () => {
+    act(() => {
+      const timeline = AppInspector.getTimeline();
+      for (let i = 1; i <= 30; i++) {
+        timeline.trackNetwork({
+          method: 'GET',
+          url: `https://cdn.shop.dev/${i}.webp`,
+          durationMs: i,
+          status: 200,
+        });
+      }
+      timeline.trackFpsDrop(60, 25);
+    });
+    render(<InspectorModal visible initialTab="timeline" />);
+    expect(screen.getByText(/^Possible causes:/)).toHaveTextContent(
+      /30\.webp.*29\.webp.*28\.webp.*and 27 more$/s,
+    );
+  });
+
+  it('calls a console warning a warning, not an error', () => {
+    act(() => {
+      AppInspector.getTimeline().trackError('Image cache is full', 'warn');
+    });
+    render(<InspectorModal visible initialTab="timeline" />);
+    expect(screen.getByText(/^Warning( ·|$)/)).toBeTruthy();
+    fireEvent.press(screen.getByText('Image cache is full'));
+    expect(screen.getByText(/^Warning event/)).toBeTruthy();
+  });
+});

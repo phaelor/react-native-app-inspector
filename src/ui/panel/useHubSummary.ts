@@ -43,7 +43,8 @@ function summarize(state: InspectorState, replay: Replay | null): HubSummary {
     if (event.type === 'interaction' && event.durationMs !== undefined) {
       taps.push(event.durationMs);
     }
-    if (event.screen) {
+    // A tap carries the screen it began on, which it may have just left.
+    if (event.type !== 'interaction' && event.screen) {
       screen = event.screen;
     }
   }
@@ -71,7 +72,9 @@ function summarize(state: InspectorState, replay: Replay | null): HubSummary {
     worstScreen: worst?.screen,
     worstScore: worst?.score,
     tti: state.startup.timeToInteractiveMs,
-    screen: replay ? (replay.at.screen ?? undefined) : screen,
+    screen: replay
+      ? (replay.at.screen ?? undefined)
+      : (screen ?? sample?.screen),
   };
 }
 

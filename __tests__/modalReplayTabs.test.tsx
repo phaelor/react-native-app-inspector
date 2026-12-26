@@ -107,7 +107,7 @@ describe('<InspectorModal /> tabs as of the cursor', () => {
     press('inspector-scrubber-prev');
     expect(screen.queryByText('Later')).toBeNull();
     expect(
-      screen.getByText(/Possible cause: Cart render \(300ms\)/),
+      screen.getByText(/Possible cause: Cart render \(300 ms\)/),
     ).toBeTruthy();
     fireEvent.press(screen.getByText('Boom'));
     expect(
@@ -132,7 +132,7 @@ describe('<InspectorModal /> tabs as of the cursor', () => {
     });
     render(<InspectorModal visible initialTab="timeline" />);
     expect(
-      screen.getByText(/Possible cause: GET \/slow \(1500ms\)/),
+      screen.getByText(/Possible cause: GET \/slow \(1.50 s\)/),
     ).toBeTruthy();
   });
 

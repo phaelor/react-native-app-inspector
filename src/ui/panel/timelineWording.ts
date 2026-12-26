@@ -1,7 +1,7 @@
 import type { TimelineEvent } from '../../core/types';
 import { formatDuration } from './duration';
 
-export const EVENT_TYPE_NAMES: Record<TimelineEvent['type'], string> = {
+const EVENT_TYPE_NAMES: Record<TimelineEvent['type'], string> = {
   lifecycle: 'Lifecycle',
   action: 'Action',
   navigation: 'Navigation',
@@ -13,9 +13,16 @@ export const EVENT_TYPE_NAMES: Record<TimelineEvent['type'], string> = {
   interaction: 'Tap',
 };
 
+/** A captured `console.warn` is an `error` event of `warn` severity. */
+export function eventTypeName({ type, severity }: TimelineEvent): string {
+  return type === 'error' && severity === 'warn'
+    ? 'Warning'
+    : EVENT_TYPE_NAMES[type];
+}
+
 /** The line under a row's title. The label is not repeated here. */
 export function eventMeta(event: TimelineEvent): string {
-  const parts = [EVENT_TYPE_NAMES[event.type]];
+  const parts = [eventTypeName(event)];
   if (event.screen) {
     parts.push(event.screen);
   }

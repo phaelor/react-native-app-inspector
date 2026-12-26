@@ -12,6 +12,7 @@ import { useScrollToNewest } from '../replay/useScrollToNewest';
 import type { ReplayView } from '../replay/view';
 import type { ResolvedTheme } from '../theme';
 import { Card } from './Card';
+import { causeText } from './causeText';
 import { EmptyState } from './EmptyState';
 import { sessionTime } from './formatTime';
 import { LargeTitle } from './LargeTitle';
@@ -104,10 +105,14 @@ function TimelineList({
         .reverse(),
     [events, filter, query],
   );
-  const correlation = useMemo(() => {
+  const cause = useMemo(() => {
     const problem = latestProblem(events);
     return problem
-      ? correlateEvents(events, problem, DEFAULT_CORRELATION_WINDOW_MS)
+      ? causeText(
+          correlateEvents(events, problem, DEFAULT_CORRELATION_WINDOW_MS)
+            .causes,
+          problem,
+        )
       : null;
   }, [events]);
   const warnings = events.filter((event) => event.severity === 'warn').length;
@@ -170,9 +175,9 @@ function TimelineList({
         ListHeaderComponent={
           <>
             {head.inside}
-            {correlation?.summary ? (
+            {cause ? (
               <Card onList style={styles.cause}>
-                <Text style={styles.causeText}>{correlation.summary}</Text>
+                <Text style={styles.causeText}>{cause}</Text>
               </Card>
             ) : null}
           </>
