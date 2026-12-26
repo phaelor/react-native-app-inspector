@@ -706,8 +706,10 @@ the live state for fully custom UIs.
 
 ## Example app
 
-[`example/`](example) is a Todo app wired for inspection — real network,
-actions, renders and taps to look at:
+[`example/`](example) is a small store — a catalog with search, categories and
+infinite scroll, and a product page — wired for inspection. It runs against the
+public [DummyJSON](https://dummyjson.com) API, so there is real network,
+actions, renders, storage and taps to look at, and nothing to set up:
 
 ```sh
 cd example && npm install && npm run ios   # or npm run android

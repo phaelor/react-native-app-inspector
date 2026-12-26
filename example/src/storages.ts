@@ -21,5 +21,5 @@ export function seedDemoStorage(): void {
   );
   mmkv.set('launchCount', (mmkv.getNumber('launchCount') ?? 0) + 1);
   mmkv.set('darkMode', true);
-  mmkv.set('lastRoute', '/todos');
+  mmkv.set('lastRoute', '/catalog');
 }
