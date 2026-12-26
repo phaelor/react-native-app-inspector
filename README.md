@@ -140,7 +140,8 @@ A request that carries a GraphQL operation is titled by it in the Network
 tab (`query GetCart`, `mutation Save +2` for a batch of three), with the
 endpoint below and a **GraphQL** filter. The detail view has a GraphQL
 section: operation, first field, number of operations, errors and the first
-error message. Nothing to configure; it needs `captureBodies`.
+error message. Nothing to configure; it needs `captureBodies`, except
+for `GET` requests.
 
 A GraphQL server answers `200` with an `errors` array, so a response with
 errors counts as **failed**: it shows in the Failed filter, in the tab count
@@ -484,8 +485,8 @@ await shareLogs();         // native share sheet (also in the Settings tab)
 
 With `storage` set, the session is saved whenever the app leaves the
 foreground, on a fatal JS error, on `stop()`, on `AppInspector.persist()`, and
-about every 30 seconds while something changes (if only FPS samples changed,
-at most every two minutes). `getPreviousSession()` returns the one saved by the
+about every 30 seconds while something changes (if only FPS samples or
+socket counters changed, at most every two minutes). `getPreviousSession()` returns the one saved by the
 previous launch:
 
 ```ts
@@ -560,8 +561,9 @@ nothing is replayed into the live timeline, and the live session keeps
 recording underneath.
 
 A saved session holds the timeline, performance samples, network metadata,
-console lines, push metadata, screens, device and startup, as described under Previous session above.
-Bodies, headers and cURL are not saved, and a request still pending when the
+console lines, push metadata, WebSocket connection metadata, screens, device
+and startup, as described under Previous session above. Socket frames,
+bodies, headers and cURL are not saved, and a request still pending when the
 app died is not recorded, so the last seconds show finished requests only. A
 session saved by 0.3.x has the timeline only; the other tabs say so. A saved
 session ends at its last save, so a native crash or a kill after that is not
@@ -667,7 +669,7 @@ src/
   core/        controller, observable store, shared types (no react-native)
   modules/     timeline, performance, screens, render, startup, network,
                websocket, actions, errors, interactions, taps, navigation,
-               storage, persistence, push, deviceInfo
+               storage, persistence, push, console, problems, deviceInfo
   native/      bridge to the iOS/Android native module
   ui/          badge, modal, tabs
   export/      snapshot + serialization

@@ -262,6 +262,7 @@ class AppInspectorModuleImpl(private val reactContext: ReactApplicationContext) 
         map.putInt("status", call.status)
         map.putDouble("startedAt", call.startedAt.toDouble())
         map.putDouble("durationMs", call.durationMs.toDouble())
+        map.putBoolean("upgrade", call.upgrade)
         call.requestBody?.let { map.putString("requestBody", it) }
         call.responseBody?.let { map.putString("responseBody", it) }
         call.requestHeaders?.let { map.putMap("requestHeaders", it.toWritableMap()) }

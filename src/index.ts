@@ -118,6 +118,8 @@ export type {
   ActionLogEntry,
   ConsoleLevel,
   ConsoleLogEntry,
+  PushAppState,
+  PushEvent,
   PushInput,
   PushLogEntry,
   DeviceInfoSnapshot,

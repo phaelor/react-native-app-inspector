@@ -224,6 +224,8 @@ export interface NativeNetworkEvent {
   responseBody?: string;
   requestHeaders?: Record<string, string>;
   responseHeaders?: Record<string, string>;
+  /** A WebSocket handshake, sent even when headers are not captured. */
+  upgrade?: boolean;
 }
 
 /** Live metrics read from the native module. */

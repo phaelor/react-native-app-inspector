@@ -8,6 +8,7 @@ import { StartupTracker } from '../src/modules/startup';
 import { resetQuiet } from '../src/core/quiet';
 import { serializeSession } from '../src/modules/persistence/format';
 import type {
+  DeviceInfoSnapshot,
   InspectorProblem,
   NativeNetworkEvent,
   PerformanceSample,
@@ -688,4 +689,15 @@ describe('StartupTracker', () => {
     tracker.mark('ready');
     expect(tracker.getTimings().marks[0]?.sinceStartMs).toBe(300);
   });
+});
+
+it('keeps the device info through clear() while running', () => {
+  const device = { platform: 'ios' } as unknown as DeviceInfoSnapshot;
+  AppInspector.setDeviceInfoProvider(() => device);
+  AppInspector.configure();
+  AppInspector.start();
+  AppInspector.clear();
+  expect(AppInspector.getSnapshot().device).toEqual(device);
+  AppInspector.stop();
+  AppInspector.setDeviceInfoProvider(null);
 });

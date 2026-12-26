@@ -72,6 +72,9 @@ const SocketRow = memo(function SocketRow({
   );
 });
 
+const CAPTURE_OFF =
+  'Network capture is off. Enable modules.network to record WebSocket traffic.';
+
 function emptyText(
   sockets: readonly SocketLogEntry[],
   view: ReplayView | undefined,
@@ -80,15 +83,20 @@ function emptyText(
     return 'No sockets match this search.';
   }
   if (!view) {
-    return AppInspector.getConfig().modules.network === false
-      ? 'Network capture is off. Enable modules.network to record WebSocket traffic.'
+    if (AppInspector.getConfig().modules.network === false) {
+      return CAPTURE_OFF;
+    }
+    return AppInspector.socketCaptureUnavailable()
+      ? "WebSocket traffic is not recorded: this app's WebSocket cannot be observed."
       : 'No WebSocket connections yet.';
   }
   if (view.total.sockets > 0) {
     return 'No WebSocket connections before this moment.';
   }
   if (!view.previous) {
-    return 'No WebSocket connections before the pause.';
+    return view.present.sockets
+      ? 'No WebSocket connections before the pause.'
+      : CAPTURE_OFF;
   }
   return view.present.sockets
     ? 'No WebSocket connections in this saved session.'
@@ -289,7 +297,21 @@ function SocketDetail({
     [entry],
   );
   const [summaryHeight, setSummaryHeight] = useState(0);
-  const held = useHeldList(frames, frameKey, entry?.id ?? '', summaryHeight);
+  // Frozen frames survive a pause, but not a move of the cursor.
+  const top = frames[0]?.seq;
+  const [seen, setSeen] = useState({ view, top });
+  const start = seen.view === view ? seen : { view, top };
+  if (start !== seen) {
+    setSeen(start);
+  }
+  const moment = view && top !== start.top ? (top ?? 'none') : 'end';
+  const held = useHeldList(
+    frames,
+    frameKey,
+    `${entry?.id ?? ''}/${moment}`,
+    summaryHeight,
+  );
+  useScrollToNewest(view, top?.toString(), held.listRef);
   const [expanded, setExpanded] = useState<ReadonlySet<number>>(new Set());
   const { pin, unpin } = held;
   const toggle = useCallback(

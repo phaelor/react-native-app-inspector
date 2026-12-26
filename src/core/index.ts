@@ -79,8 +79,13 @@ const PUSH_LABELS: Record<PushLogEntry['event'], string> = {
 };
 
 /** Header names and values are case-insensitive; a 101 answers only an upgrade. */
-function isUpgrade({ status, requestHeaders }: NativeNetworkEvent): boolean {
+function isUpgrade({
+  status,
+  requestHeaders,
+  upgrade,
+}: NativeNetworkEvent): boolean {
   return (
+    upgrade === true ||
     status === 101 ||
     Object.entries(requestHeaders ?? {}).some(
       ([name, value]) =>
@@ -801,9 +806,12 @@ class AppInspectorController {
 
   /** Push a network entry into both the store buffer and the timeline. */
   private recordNetwork(captured: NetworkLogEntry): void {
-    const graphql = this.config.network.captureBodies
-      ? annotate(scanOperation(captured), captured.responseBody)
-      : undefined;
+    // A GET carries its operation in the URL, which is captured either way.
+    const graphql =
+      this.config.network.captureBodies ||
+      captured.method.toUpperCase() === 'GET'
+        ? annotate(scanOperation(captured), captured.responseBody)
+        : undefined;
     const entry = graphql ? { ...captured, graphql } : captured;
     this.store.pushNetwork(entry);
     // The query string of a GraphQL GET is the operation and its variables.
@@ -904,6 +912,13 @@ class AppInspectorController {
     this.consoleLogger.clear();
     this.socketLogger.clear();
     this.store.clear();
+    if (
+      this.running &&
+      this.config.modules.deviceInfo &&
+      this.deviceInfoProvider
+    ) {
+      this.store.setDevice(this.deviceInfoProvider());
+    }
     this.previousPublic = null;
     void this.persistence?.remove();
   }

@@ -76,7 +76,7 @@ function scrubLink(link: string): string {
   ) {
     end--;
   }
-  return redactUrlLike(link.slice(0, end)) + link.slice(end);
+  return redactUrlLike(link.slice(0, end), false) + link.slice(end);
 }
 
 /** Masks token-like path segments of a link, alone or inside a sentence. */

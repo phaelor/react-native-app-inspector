@@ -359,6 +359,16 @@ describe('redactText', () => {
   });
 });
 
+describe('redactText socket URLs', () => {
+  it('masks a ticket in a socket URL and leaves a web URL alone', () => {
+    expect(
+      redactText('failed wss://h.example.com/ws?ticket=abc123XYZsecret'),
+    ).toBe('failed wss://h.example.com/ws?ticket=[redacted]');
+    const web = 'see https://h.example.com/a?ticket=black_friday_2024';
+    expect(redactText(web)).toBe(web);
+  });
+});
+
 describe('sanitizeBody', () => {
   it('redacts form-encoded bodies per field', () => {
     expect(sanitizeBody('user=bob&password=x&shipping=fast')).toBe(

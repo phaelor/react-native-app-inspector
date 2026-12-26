@@ -514,6 +514,7 @@ export function scrubPersistedUrl(url: string, strict = false): string {
 }
 
 // Bounded scheme and whitespace keep every pattern linear on hostile input.
+const SOCKET_SCHEME = /^wss?:/i;
 const URL_IN_TEXT = /[a-z][a-z0-9+.-]{0,15}:\/\/[^\s"'<>`]+/gi;
 // `Basic` stays case-sensitive: lower-case "basic" opens too much prose.
 const BEARER_OR_BASIC =
@@ -591,14 +592,16 @@ function redactPairsAt(
 
 /**
  * Best-effort scrub of free text (console messages, error messages): URLs go
- * through {@link redactUrl}, `Bearer` / `Basic` credentials, JWTs and the
+ * through {@link redactUrl} (socket URLs through {@link redactUrlLike}), `Bearer` / `Basic` credentials, JWTs and the
  * values of secret `key=value`, `key: value` and `"key":"value"` pairs are
  * replaced. Text has no structure to classify, so a secret in plain prose is
  * not caught.
  */
 export function redactText(text: string): string {
   const scrubbed = text
-    .replace(URL_IN_TEXT, (url) => redactUrl(url))
+    .replace(URL_IN_TEXT, (url) =>
+      SOCKET_SCHEME.test(url) ? redactUrlLike(url) : redactUrl(url),
+    )
     .replace(
       BEARER_OR_BASIC,
       (_match, bearer?: string, basic?: string) =>
@@ -879,11 +882,12 @@ const UNREADABLE = '[unreadable]';
 /**
  * A socket URL, or a URL a socket reported: userinfo, secret or opaque query
  * and fragment values and opaque path segments are scrubbed. Never throws.
+ * Without `strict`, for ordinary links, a query value is judged by its name.
  */
-export function redactUrlLike(url: string): string {
+export function redactUrlLike(url: string, strict = true): string {
   try {
     return truncate(
-      scrubPersistedUrl(url.slice(0, MAX_URL_CHARS + 1), true),
+      scrubPersistedUrl(url.slice(0, MAX_URL_CHARS + 1), strict),
       MAX_URL_CHARS,
     );
   } catch {

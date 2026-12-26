@@ -492,6 +492,7 @@ export class SessionPersistence {
     this.previous = null;
     this.written = null;
     this.lastReason = null;
+    this.fatal = false;
     this.lastWriteAt = -Infinity;
     if (this.parseTimer !== null) {
       this.clearTimer(this.parseTimer);

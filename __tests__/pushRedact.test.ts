@@ -210,6 +210,19 @@ describe('JSON stringified more than once', () => {
   });
 });
 
+describe('ordinary deep links', () => {
+  it.each([
+    'myapp://open?screen=OrderDetailsConfirmationScreen',
+    'https://shop.example.com/?utm_campaign=black_friday_sale_2024',
+    'https://shop.example.com/img/banner-summer-sale-2024.png',
+    'https://shop.example.com/docs#section-2024-annual-report',
+    'myapp://go?to=%2Forders%2Fhistory%2F2024%2Fsummary',
+  ])('keeps %s', (link) => {
+    expect(cleanText(`Open ${link}`).text).toBe(`Open ${link}`);
+    expect(cleanData({ link }).data).toEqual({ link });
+  });
+});
+
 describe('what stays readable', () => {
   it.each([
     '550e8400-e29b-41d4-a716-446655440000',

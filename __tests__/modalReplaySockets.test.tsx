@@ -82,12 +82,65 @@ describe('Sockets as of the cursor', () => {
     ).toBeTruthy();
   });
 
+  it('lets go of frozen frames when the cursor moves', () => {
+    act(() => {
+      AppInspector.getStore().setSockets([
+        socket({
+          id: 'third',
+          firstSeenAt: now - 4500,
+          openedAt: now - 4500,
+          frames: [3500, 2000, 700].map((ago, index) => ({
+            seq: index + 1,
+            direction: 'in' as const,
+            kind: 'text' as const,
+            bytes: 6,
+            preview: `frame${index + 1}`,
+            timestamp: now - ago,
+          })),
+        }),
+      ]);
+    });
+    press('inspector-pause-toggle');
+    fireEvent.press(screen.getByText(/third/));
+    fireEvent.press(screen.getByText('frame3'));
+    press('inspector-pause-toggle');
+    // A pause alone keeps the frozen list.
+    expect(screen.getAllByText('frame3')).not.toHaveLength(0);
+    press('inspector-scrubber-prev');
+    press('inspector-scrubber-prev');
+    expect(screen.queryByText('frame3')).toBeNull();
+    expect(screen.queryByText('frame2')).toBeNull();
+    expect(screen.getByText('frame1')).toBeTruthy();
+    expect(screen.queryByTestId('inspector-sockets-frames-new')).toBeNull();
+  });
+
   it('closes a detail when the cursor moves before its connection', () => {
     fireEvent.press(screen.getByText(/second/));
     expect(screen.getByTestId('inspector-sockets-summary')).toBeTruthy();
     press('inspector-scrubber-prev');
     press('inspector-scrubber-prev');
     expect(screen.queryByTestId('inspector-sockets-summary')).toBeNull();
+  });
+});
+
+describe('Sockets that are not recorded', () => {
+  it('says so while paused, without the note on counts', () => {
+    AppInspector.configure({ modules: { network: false } });
+    AppInspector.clear();
+    render(<InspectorModal visible />);
+    openSockets();
+    press('inspector-pause-toggle');
+    expect(screen.getByText(/^Network capture is off/)).toBeTruthy();
+    expect(screen.queryByText('Counts are totals up to the pause.')).toBeNull();
+    AppInspector.configure({ modules: { network: true } });
+  });
+
+  it('says so when WebSocket cannot be observed', () => {
+    AppInspector.configure();
+    jest.spyOn(AppInspector, 'socketCaptureUnavailable').mockReturnValue(true);
+    render(<InspectorModal visible />);
+    openSockets();
+    expect(screen.getByText(/^WebSocket traffic is not recorded/)).toBeTruthy();
   });
 });
 

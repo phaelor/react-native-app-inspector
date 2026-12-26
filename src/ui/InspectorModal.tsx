@@ -93,6 +93,7 @@ function replayNote(
   onSockets: boolean,
   mode: ReplayMode,
   saved: SavedSession | null,
+  recorded: boolean,
 ): string | null {
   if (mode === 'live' || tab === 'settings') {
     return null;
@@ -104,7 +105,7 @@ function replayNote(
   }
   if (onSockets) {
     if (mode === 'paused') {
-      return 'Counts are totals up to the pause.';
+      return recorded ? 'Counts are totals up to the pause.' : null;
     }
     return saved?.present.sockets
       ? 'Frames are not saved. Counts are totals for the whole session.'
@@ -489,7 +490,13 @@ export function InspectorModal({
   const searchable =
     LIST_TABS.includes(tab) && tab !== 'push' && detailId === null;
   const onSockets = tab === 'network' && segment === 'sockets';
-  const note = replayNote(tab, onSockets, mode, saved);
+  const note = replayNote(
+    tab,
+    onSockets,
+    mode,
+    saved,
+    view?.present.sockets === true,
+  );
   const showBanner =
     mode === 'live' &&
     tab === 'timeline' &&

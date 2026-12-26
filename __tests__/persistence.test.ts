@@ -675,6 +675,20 @@ describe('session persistence through the controller', () => {
       expect(lastWritten(adapter)).toMatchObject({ reason: 'fatal' });
     });
 
+    it('is forgotten by Clear session', async () => {
+      const adapter = memoryAdapter();
+      AppInspector.configure({ storage: adapter });
+      AppInspector.start();
+      await flush();
+      installed(new Error('kaboom'), true);
+      AppInspector.clear();
+      await flush();
+      AppInspector.trackAction('after clear');
+      AppInspector.notifyAppState('background');
+      await flush();
+      expect(lastWritten(adapter)).toMatchObject({ reason: 'background' });
+    });
+
     it('does not wait for a read that never settles', async () => {
       const adapter = memoryAdapter();
       adapter.getItem = () => new Promise<string | null>(() => undefined);

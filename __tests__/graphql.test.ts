@@ -519,6 +519,38 @@ describe('recording', () => {
     AppInspector.configure();
   });
 
+  it('names a GET without bodies, so that its query is not saved', () => {
+    const provider = makeProvider();
+    AppInspector.setNativeMetricsProvider(provider);
+    AppInspector.configure({ network: { captureBodies: false } });
+    AppInspector.start();
+    const text = 'query Login { login(password: "hunter2") { id } }';
+    provider.emit(
+      event({
+        method: 'GET',
+        url: `https://api.example.com/graphql?query=${encodeURIComponent(text)}`,
+      }),
+    );
+    expect(AppInspector.getState().network[0]?.graphql?.name).toBe('Login');
+    expect(JSON.stringify(AppInspector.getState().timeline)).not.toContain(
+      'hunter2',
+    );
+    AppInspector.configure();
+  });
+
+  it('reads a flagged handshake as a socket URL without its headers', () => {
+    const provider = makeProvider();
+    AppInspector.setNativeMetricsProvider(provider);
+    AppInspector.configure({ network: { captureHeaders: false } });
+    AppInspector.start();
+    const url = 'https://h.example.com/ws?ticket=abc123XYZsecret';
+    provider.emit(event({ method: 'GET', url, status: 401, upgrade: true }));
+    expect(AppInspector.getState().network[0]?.url).toBe(
+      'https://h.example.com/ws?ticket=[redacted]',
+    );
+    AppInspector.configure();
+  });
+
   describe('JS path with a late response body', () => {
     class FakeXhr {
       status = 200;

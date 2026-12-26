@@ -101,6 +101,13 @@
 
 ### Fixed
 
+- **Android: file uploads work while bodies are captured.** With native
+  capture and `captureBodies` on (the default), the interceptor read the
+  request body before it was sent, so multipart and raw file uploads failed
+  with `Stream Closed` or `unexpected end of stream`. The body is now copied,
+  up to `maxBodyBytes`, while OkHttp sends it.
+- **Clear session keeps the device info.** It was missing from exports until
+  the next start.
 - **JS FPS and jank are measured across sample boundaries.** The frame that
   closed a one-second sample was dropped, so the gap between it and the next
   frame was never counted: a 300 ms stall right after a boundary showed as
