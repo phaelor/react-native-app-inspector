@@ -34,6 +34,8 @@ export interface ModuleFlags {
   slowScreens?: boolean;
   /** Auto-capture tap-to-response latency via the root tap boundary. */
   taps?: boolean;
+  /** Capture `console.log/info/debug/warn/error` into the Logs tab. */
+  logs?: boolean;
 }
 
 /** Tuning for network body capture (JS path only — native takes precedence). */
@@ -65,8 +67,10 @@ export interface AppInspectorConfig {
   /**
    * Optional key/value store (e.g. AsyncStorage) used to persist the last
    * session so it survives a crash/relaunch. When set, the previous session is
-   * loaded on `start()` and the current one is saved on `stop()` and on a fatal
-   * error. Read it back via {@link AppInspector.getPreviousSession}.
+   * loaded on `start()`; the current one is saved when the app leaves the
+   * foreground, on a fatal error, on `stop()` and about every 30 s while it
+   * changes. Read it back via
+   * {@link AppInspector.getPreviousSession}.
    */
   storage?: PersistenceAdapter;
   /**
@@ -82,6 +86,64 @@ export interface AppInspectorConfig {
    */
   storages?: StorageInspectorAdapter[];
   network?: NetworkCaptureOptions;
+  /**
+   * Called when the inspector detects an FPS drop, a frozen frame, a memory
+   * jump, a slow render (development builds only) or a slow interaction.
+   * Rate-limited and delivered off the render path; nothing is stored. Keep a
+   * `default` branch: new kinds can be added in a minor release.
+   */
+  onProblem?: (problem: InspectorProblem) => void;
+}
+
+interface InspectorProblemBase {
+  severity: 'warn' | 'error';
+  /** Fixed-format text. Group by `kind` and `screen`, not by `message`. */
+  message: string;
+  /** Screen that was active when the problem was detected, if known. */
+  screen?: string;
+  /** Epoch milliseconds when the problem was detected. */
+  timestamp: number;
+  /** Id of the matching Timeline event. */
+  eventId: string;
+  /** Render, navigation or memory events just before the problem, if any. */
+  cause?: string;
+}
+
+/** A problem reported through {@link AppInspectorConfig.onProblem}. */
+export type InspectorProblem =
+  | (InspectorProblemBase & {
+      kind: 'fps-drop';
+      fromFps: number;
+      toFps: number;
+    })
+  | (InspectorProblemBase & { kind: 'frozen-frame'; durationMs: number })
+  | (InspectorProblemBase & {
+      kind: 'memory-jump';
+      beforeMb: number;
+      afterMb: number;
+    })
+  | (InspectorProblemBase & {
+      kind: 'slow-render';
+      profilerId: string;
+      durationMs: number;
+    })
+  | (InspectorProblemBase & { kind: 'slow-interaction'; latencyMs: number });
+
+/** What the Network tab recognised about a GraphQL request. */
+export interface NetworkGraphqlInfo {
+  type?: 'query' | 'mutation' | 'subscription';
+  name?: string;
+  /** First top-level field, for an operation without a name. */
+  field?: string;
+  /** Operations in the request; above 1 for a batch. */
+  count: number;
+  /** Persisted query sent by hash, without its text. */
+  persisted?: boolean;
+  /** Multipart file upload (native capture only). */
+  upload?: boolean;
+  /** Errors in the response, whatever the HTTP status. */
+  errors?: number;
+  errorCode?: string;
 }
 
 /** A single captured network request/response pair. */
@@ -97,6 +159,7 @@ export interface NetworkLogEntry {
   responseBody?: unknown;
   requestHeaders?: Record<string, string>;
   responseHeaders?: Record<string, string>;
+  graphql?: NetworkGraphqlInfo;
 }
 
 /** A single captured app/state action (Redux, navigation, custom, …). */
@@ -144,6 +207,8 @@ export interface PerformanceSample {
    * sampled natively. `undefined` until the native module provides it.
    */
   cpuPercent?: number;
+  /** Screen that was active when the sample was taken, if known. */
+  screen?: string;
 }
 
 /** A completed request reported by the native network interceptor. */
@@ -159,6 +224,8 @@ export interface NativeNetworkEvent {
   responseBody?: string;
   requestHeaders?: Record<string, string>;
   responseHeaders?: Record<string, string>;
+  /** A WebSocket handshake, sent even when headers are not captured. */
+  upgrade?: boolean;
 }
 
 /** Live metrics read from the native module. */
@@ -318,6 +385,105 @@ export interface TimelineCorrelation {
   summary: string | null;
 }
 
+export type ConsoleLevel = 'log' | 'info' | 'debug' | 'warn' | 'error';
+
+/** One console call, formatted, redacted and capped. */
+export interface ConsoleLogEntry {
+  id: string;
+  /** Capture order; stable even when two calls share a timestamp. */
+  seq: number;
+  /** Epoch milliseconds. */
+  timestamp: number;
+  level: ConsoleLevel;
+  message: string;
+  screen?: string;
+  /** Set on the row that stands for lines dropped by the rate limit. */
+  skipped?: number;
+}
+
+export type PushEvent = 'received' | 'opened' | 'dismissed';
+export type PushAppState = 'foreground' | 'background' | 'quit';
+
+/** What the app knows about one notification. Every field is optional. */
+export interface PushInput {
+  /** The sender's message id. Shown live, never saved. */
+  id?: string;
+  title?: string;
+  body?: string;
+  data?: unknown;
+  /** Default `received`. */
+  event?: PushEvent;
+  /** When omitted it is filled in for `received` only, if known. */
+  appState?: PushAppState;
+  /** Where it came from, e.g. `firebase`. */
+  source?: string;
+  /** Epoch milliseconds. */
+  sentAt?: number;
+}
+
+/**
+ * One reported notification, redacted and capped. A saved entry has no
+ * `messageId`, `title`, `body` or `data`.
+ */
+export interface PushLogEntry {
+  id: string;
+  seq: number;
+  /** Epoch milliseconds, when it was reported. */
+  timestamp: number;
+  event: PushEvent;
+  appState?: PushAppState;
+  source?: string;
+  screen?: string;
+  sentAt?: number;
+  messageId?: string;
+  title?: string;
+  body?: string;
+  data?: unknown;
+  /** Top-level names in `data`. */
+  dataKeys: string[];
+  dataKeyCount: number;
+  /** Characters of title, body and data as kept. */
+  payloadChars: number;
+  /** Text was cut or keys were left out. */
+  truncated: boolean;
+}
+
+/** One WebSocket message. Text is redacted and capped; binary is size only. */
+export interface SocketFrame {
+  /** Position within its connection, from 1; a gap means frames were not kept. */
+  seq: number;
+  /** Epoch milliseconds. */
+  timestamp: number;
+  direction: 'in' | 'out';
+  kind: 'text' | 'binary';
+  bytes: number;
+  preview?: string;
+  /** Set instead of `preview` on an authentication frame: its type or event name, or `''`. */
+  auth?: string;
+}
+
+/** One WebSocket connection. */
+export interface SocketLogEntry {
+  id: string;
+  /** Order in which connections were first seen. */
+  seq: number;
+  url: string;
+  state: 'open' | 'closed' | 'error';
+  /** Epoch ms of the first event or send seen: a connection picked up late, or one that never opened, has no `openedAt`. */
+  firstSeenAt: number;
+  openedAt?: number;
+  closedAt?: number;
+  closeCode?: number;
+  closeReason?: string;
+  sentCount: number;
+  receivedCount: number;
+  sentBytes: number;
+  receivedBytes: number;
+  /** Frames no longer in `frames`; the counts and byte totals still include them. */
+  dropped: number;
+  frames: SocketFrame[];
+}
+
 /** Aggregated state suitable for export/sharing. */
 export interface InspectorSnapshot {
   network: NetworkLogEntry[];
@@ -328,6 +494,9 @@ export interface InspectorSnapshot {
   startup: StartupTimings;
   timeline: TimelineEvent[];
   screens: ScreenProfile[];
+  logs?: ConsoleLogEntry[];
+  pushes?: PushLogEntry[];
+  sockets?: SocketLogEntry[];
   /** Epoch milliseconds when the snapshot was produced. */
   exportedAt: number;
 }

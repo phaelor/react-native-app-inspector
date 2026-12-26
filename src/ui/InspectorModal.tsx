@@ -1,67 +1,62 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import {
   AccessibilityInfo,
+  Keyboard,
   Modal,
   SafeAreaView,
-  ScrollView,
-  Switch,
-  Text,
-  TextInput,
-  TouchableOpacity,
   View,
 } from 'react-native';
 import { AppInspector } from '../core';
-import { shareLogs } from '../export/share';
-import { useInspectorState } from './useInspectorState';
+import { markQuiet } from '../core/quiet';
+import { sessionSource } from '../core/stateAt';
+import { shareLogs, shareSession } from '../export/share';
+import type { NetworkLogEntry } from '../core/types';
+import { PROBLEM_QUIET_MS } from '../modules/problems';
+import { announce } from './announce';
+import { useReplay } from './replay/useReplay';
+import type { ReplayView } from './replay/view';
+import { usePreviousSession } from './usePreviousSession';
 import { useModalInsets } from './useModalInsets';
 import { markInspectorUiRender } from './uiRenderMark';
-import { TimelineTab } from './panel/TimelineTab';
-import { NetworkTab, isFailedRequest } from './panel/NetworkTab';
-import { InteractionsTab } from './panel/InteractionsTab';
-import { PerformanceTab } from './panel/PerformanceTab';
-import { ScreensTab } from './panel/ScreensTab';
-import { StorageTab } from './panel/StorageTab';
-import { StartupTab } from './panel/StartupTab';
-import { StatusStrip } from './panel/StatusStrip';
+import { Hub } from './panel/Hub';
+import {
+  NavigationContext,
+  type InspectorNavigation,
+  type SectionKey,
+} from './panel/navigation';
+import type { NetworkSegment } from './panel/NetworkSection';
+import { ReplayCard } from './panel/ReplayCard';
+import type { SavedSession } from './panel/replayWording';
+import {
+  SectionLayer,
+  isListRoute,
+  type ClearTarget,
+  type Route,
+} from './panel/SectionLayer';
+import { SECTION_TITLES } from './panel/sections';
 import { usePanelStyles } from './panel/styles';
+import { themed } from './panel/themed';
 
-type Tab =
-  | 'timeline'
-  | 'network'
-  | 'interactions'
-  | 'performance'
-  | 'screens'
-  | 'storage'
-  | 'startup'
-  | 'settings';
+const useStyles = themed((t) => ({
+  list: { backgroundColor: t.listBg },
+  grouped: { backgroundColor: t.groupedBg },
+  screens: { flex: 1 },
+}));
 
-const TABS: Array<{ key: Tab; label: string }> = [
-  { key: 'timeline', label: 'Timeline' },
-  { key: 'network', label: 'Network' },
-  { key: 'interactions', label: 'Taps' },
-  { key: 'performance', label: 'Perf' },
-  { key: 'screens', label: 'Screens' },
-  { key: 'storage', label: 'Storage' },
-  { key: 'startup', label: 'Startup' },
-  { key: 'settings', label: 'Settings' },
-];
-
-/** Tabs that render their own virtualized list (must not nest in ScrollView). */
-const LIST_TABS: ReadonlyArray<Tab> = [
-  'timeline',
-  'network',
-  'interactions',
-  'storage',
-];
+/** A screen the modal can open on. */
+type InitialTab = SectionKey | 'overview';
 
 export interface InspectorModalProps {
   /** Whether the modal is shown. */
   visible?: boolean;
-  /** Called when the user dismisses the modal (Close button or system back). */
+  /** Called when the user dismisses the modal (Done button or system back). */
   onClose?: () => void;
-  /** Tab to show first. Defaults to `timeline`. */
-  initialTab?: Tab;
+  /**
+   * Screen to show first: `overview` (the default) or a section, which opens
+   * with the overview beneath it.
+   */
+  initialTab?: InitialTab;
   /** Current badge visibility, for the toggle's label. */
   badgeVisible?: boolean;
   /** When set, shows a control that toggles the floating badge. */
@@ -91,268 +86,382 @@ function useReduceMotion(): boolean {
   return reduce;
 }
 
-function SettingsView({
-  paused,
-  onTogglePause,
-  onClear,
-  badgeVisible,
-  onToggleBadge,
-}: {
-  paused: boolean;
-  onTogglePause: () => void;
-  onClear: () => void;
-  badgeVisible: boolean;
-  onToggleBadge?: () => void;
-}): ReactElement {
-  const { styles, theme } = usePanelStyles();
-  return (
-    <View>
-      <Text style={styles.sectionTitle}>Session</Text>
-      <TouchableOpacity
-        accessibilityRole="button"
-        onPress={onTogglePause}
-        style={styles.settingRow}
-      >
-        <Text style={styles.settingLabel}>
-          {paused ? 'Resume live updates' : 'Pause live updates'}
-        </Text>
-        <Text style={[styles.settingValue, paused && { color: theme.warn }]}>
-          {paused ? 'Paused' : 'Live'}
-        </Text>
-      </TouchableOpacity>
-      <TouchableOpacity
-        accessibilityRole="button"
-        accessibilityLabel="Share inspector session"
-        onPress={() => {
-          void shareLogs();
-        }}
-        style={styles.settingRow}
-      >
-        <Text style={styles.settingLabel}>Share session</Text>
-      </TouchableOpacity>
-      <TouchableOpacity
-        accessibilityRole="button"
-        onPress={onClear}
-        style={styles.settingRow}
-      >
-        <Text style={[styles.settingLabel, { color: theme.bad }]}>
-          Clear session
-        </Text>
-      </TouchableOpacity>
+const NO_PENDING: readonly NetworkLogEntry[] = [];
 
-      {onToggleBadge ? (
-        <>
-          <Text style={styles.sectionTitle}>Display</Text>
-          <View style={styles.settingRow}>
-            <Text style={styles.settingLabel}>Floating badge</Text>
-            <Switch
-              accessibilityLabel="Toggle floating badge"
-              value={badgeVisible}
-              onValueChange={onToggleBadge}
-              trackColor={{ true: theme.accent }}
-            />
-          </View>
-        </>
-      ) : null}
-    </View>
-  );
+const readState = () => AppInspector.getStore().getState();
+
+/** A callback that never changes identity and always runs the latest body. */
+function useStable<A extends unknown[]>(
+  body: (...args: A) => void,
+): (...args: A) => void {
+  const ref = useRef(body);
+  ref.current = body;
+  return useCallback((...args: A) => ref.current(...args), []);
 }
 
+const DETAIL_NAMES: Partial<Record<SectionKey, string>> = {
+  timeline: 'Event',
+  network: 'Request',
+  logs: 'Log',
+};
+
+const routeName = (route: Route | undefined): string =>
+  !route
+    ? 'Inspector'
+    : ((route.detailId !== null ? DETAIL_NAMES[route.section] : undefined) ??
+      SECTION_TITLES[route.section]);
+
+let routeKey = 0;
+const makeRoute = (
+  section: SectionKey,
+  detailId: string | null = null,
+  segment?: NetworkSegment,
+): Route => ({ key: ++routeKey, section, detailId, segment });
+
 /**
- * Full-screen inspector covering the app: timeline, network, performance,
- * screens and startup views, plus a settings tab with pause / clear / share
- * and the badge switch. Toggle with `visible`; the host decides when to show
- * it.
+ * Full-screen inspector covering the app: an overview leading to the timeline,
+ * network, logs, performance, screens, startup, storage and settings screens.
+ * Toggle with `visible`; the host decides when to show it.
  */
 export function InspectorModal({
   visible = false,
   onClose,
-  initialTab = 'timeline',
+  initialTab = 'overview',
   badgeVisible = true,
   onToggleBadge,
 }: InspectorModalProps): ReactElement {
   if (visible) {
     markInspectorUiRender();
   }
-  const { styles, theme } = usePanelStyles();
-  const live = useInspectorState(visible);
+  // The panel's own renders and the frames lost closing it must not reach
+  // onProblem; the hiding render still marks, so the close is covered too.
+  const wasVisible = useRef(false);
+  useEffect(() => {
+    if (visible || wasVisible.current) {
+      markQuiet(PROBLEM_QUIET_MS);
+    }
+    wasVisible.current = visible;
+  });
+  // The shell does not re-render on new data, so the mark is renewed here.
+  useEffect(
+    () =>
+      visible
+        ? AppInspector.getStore().subscribe(() => markQuiet(PROBLEM_QUIET_MS))
+        : undefined,
+    [visible],
+  );
+  const { styles: panel } = usePanelStyles();
+  const { styles } = useStyles();
   const safeArea = useModalInsets(visible);
   // Only reached on iOS without the native module; guarded because React
   // Native has announced SafeAreaView's removal.
   const Root = safeArea.useLegacySafeArea ? (SafeAreaView ?? View) : View;
   const reduceMotion = useReduceMotion();
 
-  const [tab, setTab] = useState<Tab>(initialTab);
-  const [paused, setPaused] = useState(false);
-  const [search, setSearch] = useState('');
-  const [detailId, setDetailId] = useState<string | null>(null);
+  const [stack, setStack] = useState<readonly Route[]>(() =>
+    initialTab === 'overview' ? [] : [makeRoute(initialTab)],
+  );
+  const [searches, setSearches] = useState<Partial<Record<SectionKey, string>>>(
+    {},
+  );
+  const [segment, setSegment] = useState<NetworkSegment>('requests');
+  const [storeIndex, setStoreIndex] = useState(0);
+  const [reloadKey, setReloadKey] = useState(0);
+  const top = stack[stack.length - 1];
+  const onList = top ? isListRoute(top.section, top.detailId) : false;
 
-  // While paused, freeze the last live snapshot instead of tracking updates.
-  const frozen = useRef(live);
-  if (!paused) {
-    frozen.current = live;
-  }
-  const state = frozen.current;
+  // A search or a detail belongs to the session it was made in.
+  const previous = usePreviousSession();
+  const replay = useReplay(
+    readState(),
+    previous.session,
+    () => {
+      setStack([makeRoute('timeline')]);
+      setSearches({});
+    },
+    readState,
+  );
+  const { mode } = replay;
+  const replayState = replay.replay ? replay.state : null;
+  const saved = useMemo<SavedSession | null>(() => {
+    if (!previous.session) {
+      return null;
+    }
+    const { descriptor } = sessionSource(previous.session);
+    return {
+      crashed: descriptor.crash !== null,
+      at: descriptor.crash?.at ?? descriptor.savedAt ?? descriptor.t1,
+      present: descriptor.present,
+    };
+  }, [previous.session]);
 
-  const selectTab = (key: Tab): void => {
-    setTab(key);
-    setSearch('');
-    setDetailId(null);
+  const source = replay.replay?.source;
+  const view = useMemo<ReplayView | undefined>(
+    () =>
+      source && {
+        previous: mode === 'previous',
+        present: source.descriptor.present,
+        total: {
+          timeline: source.data.timeline.length,
+          network: source.data.network.length,
+          performance: source.data.performance.length,
+          logs: source.data.logs.length,
+          pushes: source.data.pushes.length,
+          sockets: source.data.sockets.length,
+        },
+      },
+    [source, mode],
+  );
+  const inFlightIds = replay.replay?.at.inFlightIds;
+  const pending = useMemo<readonly NetworkLogEntry[]>(
+    () =>
+      source && inFlightIds && inFlightIds.size > 0
+        ? source.data.network.filter((entry) => inFlightIds.has(entry.id))
+        : NO_PENDING,
+    [source, inFlightIds],
+  );
+  const t = replay.replay?.t;
+  const sample = replay.replay?.at.sample ?? null;
+
+  const crashed = saved?.crashed === true;
+  const lastMode = useRef(mode);
+  useEffect(() => {
+    if (lastMode.current === mode) {
+      return;
+    }
+    lastMode.current = mode;
+    announce(
+      mode === 'live'
+        ? 'Live'
+        : mode === 'paused'
+          ? 'Paused'
+          : crashed
+            ? 'Previous session, at the crash'
+            : 'Previous session',
+    );
+  }, [mode, crashed]);
+
+  const open = useStable((section: SectionKey) => {
+    setSearches((all) => ({ ...all, [section]: '' }));
+    setStack([makeRoute(section)]);
+  });
+
+  // Leaving a key's detail may follow an edit or a delete.
+  const remove = (key: number): void => {
+    const route = stack.find((r) => r.key === key);
+    if (!route) {
+      return;
+    }
+    if (route.section === 'storage' && route.detailId !== null) {
+      setReloadKey((n) => n + 1);
+    }
+    setStack((routes) => routes.filter((r) => r.key !== key));
   };
 
-  // Android back steps out of a detail view before closing the whole modal.
-  const handleRequestClose = (): void => {
-    if (detailId !== null) {
-      setDetailId(null);
+  // Also Android back: detail, then section, then the overview, then close.
+  const back = useStable(() => {
+    if (top) {
+      remove(top.key);
     } else {
       onClose?.();
     }
+  });
+
+  const select = useStable((key: number, id: string | null) => {
+    if (id === null) {
+      remove(key);
+      return;
+    }
+    const from = stack.find((r) => r.key === key);
+    if (!from) {
+      return;
+    }
+    // The covered screen stays mounted, so its search would keep the keyboard.
+    Keyboard.dismiss();
+    setStack((routes) => {
+      const last = routes[routes.length - 1];
+      return last?.section === from.section && last.detailId === id
+        ? routes
+        : [...routes, makeRoute(from.section, id, segment)];
+    });
+  });
+  const selectors = useRef(new Map<number, (id: string | null) => void>());
+  const selectorFor = (key: number): ((id: string | null) => void) => {
+    let selector = selectors.current.get(key);
+    if (!selector) {
+      selector = (id) => select(key, id);
+      selectors.current.set(key, selector);
+    }
+    return selector;
   };
+
+  const openRequest = useStable((id: string) => {
+    const state = replayState ?? readState();
+    const has = (entry: NetworkLogEntry): boolean => entry.id === id;
+    if (state.network.some(has) || pending.some(has)) {
+      Keyboard.dismiss();
+      setStack((routes) => [...routes, makeRoute('network', id, 'requests')]);
+    }
+  });
+  const navigation = useMemo<InspectorNavigation>(
+    () => ({ openRequest }),
+    [openRequest],
+  );
+
+  const setSearch = useStable((section: SectionKey, text: string) => {
+    setSearches((all) => ({ ...all, [section]: text }));
+  });
+
+  // Requests and sockets share the search field.
+  const selectSegment = useStable((key: NetworkSegment) => {
+    setSegment(key);
+    setSearch('network', '');
+  });
+
+  // Live only, so the wipe is visible; the whole session is Settings' job.
+  const clearSection = useStable((target: ClearTarget) => {
+    if (target === 'timeline') {
+      AppInspector.clearTimeline();
+    } else if (target === 'network') {
+      AppInspector.clearNetwork();
+    } else if (target === 'sockets') {
+      AppInspector.clearSockets();
+    } else if (target === 'logs') {
+      AppInspector.clearLogs();
+    } else {
+      AppInspector.clearInteractions();
+    }
+  });
 
   // Resume on clear so the wipe is visible immediately, not after Resume.
-  const handleClear = (): void => {
+  const handleClear = useStable(() => {
     AppInspector.clear();
-    setPaused(false);
-  };
+    replay.goLive();
+  });
 
-  const searchable = LIST_TABS.includes(tab) && detailId === null;
-  const tabCounts: Partial<Record<Tab, number>> = {
-    timeline: state.timeline.filter((e) => e.severity === 'error').length,
-    network: state.network.filter(isFailedRequest).length,
-  };
+  const togglePause = useStable(() => {
+    if (mode === 'live') {
+      replay.pause();
+    } else {
+      replay.goLive();
+    }
+  });
+
+  const openPrevious = useStable(() => replay.openPrevious());
+  const close = useStable(() => onClose?.());
+  const toggleBadge = useStable(() => onToggleBadge?.());
+
+  const share = useStable(() => {
+    if (mode === 'previous' && previous.session) {
+      void shareSession(previous.session);
+    } else {
+      void shareLogs();
+    }
+  });
+
+  const showBanner =
+    mode === 'live' &&
+    !replay.openedPrevious &&
+    previous.status === 'ready' &&
+    crashed;
+  const showPrevious =
+    !showBanner &&
+    mode !== 'previous' &&
+    previous.status === 'ready' &&
+    saved !== null;
+
+  const hasBadgeToggle = onToggleBadge !== undefined;
+  const settings = useMemo(
+    () => ({
+      previousStatus: previous.status,
+      saved,
+      onOpenPrevious: openPrevious,
+      onClear: handleClear,
+      onShare: share,
+      badgeVisible,
+      onToggleBadge: hasBadgeToggle ? toggleBadge : undefined,
+    }),
+    [
+      previous.status,
+      saved,
+      openPrevious,
+      handleClear,
+      share,
+      badgeVisible,
+      hasBadgeToggle,
+      toggleBadge,
+    ],
+  );
 
   return (
     <Modal
       visible={visible}
       animationType={reduceMotion ? 'fade' : 'slide'}
-      onRequestClose={handleRequestClose}
+      onRequestClose={back}
     >
       <Root
         testID="inspector-panel-root"
-        style={[styles.fullscreen, safeArea.padding]}
+        style={[
+          panel.fullscreen,
+          onList ? styles.list : styles.grouped,
+          safeArea.padding,
+        ]}
         onLayout={safeArea.onLayout}
       >
-        <View style={styles.header}>
-          <Text style={styles.title}>Inspector</Text>
-          {paused ? (
-            <View style={styles.pausedChip}>
-              <Text style={styles.pausedChipText}>Paused</Text>
-            </View>
-          ) : null}
-          <TouchableOpacity
-            accessibilityRole="button"
-            onPress={onClose}
-            style={styles.headerBtn}
-          >
-            <Text style={styles.headerBtnText}>Close</Text>
-          </TouchableOpacity>
-        </View>
-
-        <View style={styles.statusCard}>
-          <StatusStrip
-            latest={state.performance[state.performance.length - 1]}
-          />
-        </View>
-
-        <View style={styles.tabsRow}>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-            {TABS.map(({ key, label }) => {
-              const count = tabCounts[key] ?? 0;
-              return (
-                <TouchableOpacity
-                  key={key}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: tab === key }}
-                  onPress={() => selectTab(key)}
-                  style={[styles.tabPill, tab === key && styles.tabPillActive]}
-                >
-                  <Text
-                    style={[
-                      styles.tabPillText,
-                      tab === key && styles.tabPillTextActive,
-                    ]}
-                  >
-                    {label}
-                  </Text>
-                  {count > 0 ? (
-                    <View style={styles.tabCount}>
-                      <Text style={styles.tabCountText}>{count}</Text>
-                    </View>
-                  ) : null}
-                </TouchableOpacity>
-              );
-            })}
-          </ScrollView>
-        </View>
-
-        {searchable ? (
-          <View style={styles.body}>
-            <TextInput
-              style={styles.search}
-              placeholder={
-                tab === 'network'
-                  ? 'Search requests…'
-                  : tab === 'interactions'
-                    ? 'Search taps…'
-                    : tab === 'storage'
-                      ? 'Search keys…'
-                      : 'Search events…'
-              }
-              placeholderTextColor={theme.faint}
-              value={search}
-              onChangeText={setSearch}
-              autoCapitalize="none"
-              autoCorrect={false}
-            />
-          </View>
-        ) : null}
-
-        {/* List tabs own their scrolling (FlatList must not nest in a ScrollView). */}
-        {tab === 'timeline' && (
-          <TimelineTab
-            state={state}
-            search={search}
-            selectedId={detailId}
-            onSelect={setDetailId}
-          />
-        )}
-        {tab === 'network' && (
-          <NetworkTab
-            state={state}
-            search={search}
-            selectedId={detailId}
-            onSelect={setDetailId}
-          />
-        )}
-        {tab === 'interactions' && (
-          <InteractionsTab state={state} search={search} />
-        )}
-        {tab === 'storage' && (
-          <StorageTab
-            search={search}
-            selectedId={detailId}
-            onSelect={setDetailId}
-          />
-        )}
-        {!LIST_TABS.includes(tab) ? (
-          <ScrollView
-            style={[styles.body, styles.bodyFill]}
-            contentContainerStyle={styles.bodyInner}
-            keyboardShouldPersistTaps="handled"
-          >
-            {tab === 'performance' && <PerformanceTab state={state} />}
-            {tab === 'screens' && <ScreensTab state={state} />}
-            {tab === 'startup' && <StartupTab state={state} />}
-            {tab === 'settings' && (
-              <SettingsView
-                paused={paused}
-                onTogglePause={() => setPaused((p) => !p)}
-                onClear={handleClear}
-                badgeVisible={badgeVisible}
-                onToggleBadge={onToggleBadge}
+        <NavigationContext.Provider value={navigation}>
+          <View style={styles.screens}>
+            {top ? null : (
+              <Hub
+                mode={mode}
+                replay={replay.replay}
+                replayState={replayState}
+                saved={saved}
+                showBanner={showBanner}
+                showPrevious={showPrevious}
+                onOpen={open}
+                onOpenPrevious={openPrevious}
+                onTogglePause={togglePause}
+                onShare={share}
+                onClose={close}
               />
             )}
-          </ScrollView>
+            {stack.map((route, i) => (
+              <SectionLayer
+                key={route.key}
+                route={route}
+                top={route === top}
+                visible={visible}
+                backLabel={routeName(stack[i - 1])}
+                onBack={back}
+                mode={mode}
+                onTogglePause={togglePause}
+                replayState={replayState}
+                view={view}
+                pending={pending}
+                t={t}
+                sample={sample}
+                saved={saved}
+                search={searches[route.section] ?? ''}
+                onSearchChange={setSearch}
+                segment={segment}
+                onSegmentChange={selectSegment}
+                onSelect={selectorFor(route.key)}
+                onClear={clearSection}
+                storeIndex={storeIndex}
+                onStoreIndexChange={setStoreIndex}
+                reloadKey={reloadKey}
+                settings={settings}
+              />
+            ))}
+          </View>
+        </NavigationContext.Provider>
+        {replay.replay ? (
+          <ReplayCard
+            key={mode}
+            replay={replay.replay}
+            onCommit={replay.setT}
+            onList={onList}
+          />
         ) : null}
       </Root>
     </Modal>

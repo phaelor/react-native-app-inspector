@@ -82,7 +82,7 @@ function Stat({
   return (
     <View style={styles.cell}>
       <Text style={[styles.value, { color }]}>{value}</Text>
-      <Text style={[styles.label, { color: theme.faint }]}>{label}</Text>
+      <Text style={[styles.label, { color: theme.muted }]}>{label}</Text>
     </View>
   );
 }

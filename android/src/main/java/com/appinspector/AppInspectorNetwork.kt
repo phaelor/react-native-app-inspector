@@ -3,9 +3,14 @@ package com.appinspector
 import com.facebook.react.modules.network.OkHttpClientFactory
 import com.facebook.react.modules.network.OkHttpClientProvider
 import okhttp3.Interceptor
+import okhttp3.MediaType
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.Response
 import okio.Buffer
+import okio.BufferedSink
+import okio.ForwardingSink
+import okio.buffer
 
 data class CapturedCall(
   val method: String,
@@ -17,6 +22,8 @@ data class CapturedCall(
   val responseBody: String?,
   val requestHeaders: Map<String, String>?,
   val responseHeaders: Map<String, String>?,
+  /** A WebSocket handshake; reported even when headers are not captured. */
+  val upgrade: Boolean,
 )
 
 /**
@@ -78,34 +85,27 @@ object AppInspectorNetwork {
       val request = chain.request()
       if (!enabled) return chain.proceed(request)
       val startedAt = System.currentTimeMillis()
-      val requestBody = if (captureBodies) readRequestBody(request) else null
+      val body = request.body
+      val copy =
+        if (captureBodies && body != null && !body.isDuplex()) CopyingBody(body, maxBodyBytes)
+        else null
+      val sent =
+        if (copy == null) request
+        else request.newBuilder().method(request.method, copy).build()
       try {
-        val response = chain.proceed(request)
+        val response = chain.proceed(sent)
         report(
           request,
           response.code,
           startedAt,
-          requestBody,
+          copy?.text(),
           if (captureBodies) readResponseBody(response) else null,
           if (captureHeaders) response.headers.toFlatMap() else null,
         )
         return response
       } catch (e: java.io.IOException) {
-        report(request, 0, startedAt, requestBody, null, null)
+        report(request, 0, startedAt, copy?.text() ?: copy?.readUnsent(), null, null)
         throw e
-      }
-    }
-
-    private fun readRequestBody(request: Request): String? {
-      val body = request.body ?: return null
-      if (body.isOneShot() || body.isDuplex()) return null
-      return try {
-        val buffer = Buffer()
-        body.writeTo(buffer)
-        if (!buffer.isProbablyUtf8()) return "[binary]"
-        buffer.readUtf8(minOf(buffer.size, maxBodyBytes))
-      } catch (e: Exception) {
-        null
       }
     }
 
@@ -137,9 +137,66 @@ object AppInspectorNetwork {
           responseBody = responseBody,
           requestHeaders = if (captureHeaders) request.headers.toFlatMap() else null,
           responseHeaders = responseHeaders,
+          upgrade = request.header("Upgrade").equals("websocket", ignoreCase = true),
         ),
       )
     }
+  }
+
+  /**
+   * Copies the first bytes of a body while OkHttp sends it. Reading it ahead of
+   * time would use up a file stream, and RN hides which bodies are streams
+   * (ProgressRequestBody does not forward `isOneShot`).
+   */
+  private class CopyingBody(
+    private val body: RequestBody,
+    private val limit: Long,
+  ) : RequestBody() {
+    private var copied: Buffer? = null
+
+    override fun contentType(): MediaType? = body.contentType()
+
+    override fun contentLength(): Long = body.contentLength()
+
+    override fun isOneShot(): Boolean = body.isOneShot()
+
+    override fun writeTo(sink: BufferedSink) {
+      // A redirect or a retry writes the body again.
+      val copy = Buffer()
+      copied = copy
+      val tee = object : ForwardingSink(sink) {
+        override fun write(source: Buffer, byteCount: Long) {
+          val wanted = minOf(limit - copy.size, byteCount)
+          if (wanted > 0) source.copyTo(copy, 0, wanted)
+          super.write(source, byteCount)
+        }
+      }.buffer()
+      body.writeTo(tee)
+      tee.emit()
+    }
+
+    /** `null` until something was sent. */
+    fun text(): String? = copied?.let(::textOf)
+
+    /**
+     * A request that failed before its body was sent. Only a short JSON or form
+     * body is read: anything else may be a stream the app still needs.
+     */
+    fun readUnsent(): String? =
+      try {
+        val type = body.contentType()
+        val isText = type?.subtype == "json" || type?.subtype == "x-www-form-urlencoded"
+        if (copied != null || !isText || body.isOneShot() || body.contentLength() !in 0..limit) {
+          null
+        } else {
+          textOf(Buffer().also(body::writeTo))
+        }
+      } catch (e: Exception) {
+        null
+      }
+
+    private fun textOf(bytes: Buffer): String =
+      if (bytes.isProbablyUtf8()) bytes.clone().readUtf8() else "[binary]"
   }
 
   /** Repeated names (Set-Cookie) are comma-joined, like XHR's getAllResponseHeaders. */

@@ -13,8 +13,10 @@ import android.view.Window
 import android.view.WindowInsets
 import java.util.concurrent.atomic.AtomicBoolean
 import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.LifecycleEventListener
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
+import com.facebook.react.common.LifecycleState
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import java.io.File
 
@@ -32,11 +34,12 @@ class AppInspectorModuleImpl(private val reactContext: ReactApplicationContext) 
   Choreographer.FrameCallback {
 
   private var frameCount = 0
-  private var windowStartNanos = 0L
+  private var windowStartNanos = WINDOW_UNSEEDED
   @Volatile private var uiFps = 0.0
   @Volatile private var monitoring = false
   private val handler = Handler(Looper.getMainLooper())
   private var emitRunnable: Runnable? = null
+  private var lifecycleListener: LifecycleEventListener? = null
   private var lastCpuTicks = -1L
   private var lastCpuAt = 0L
 
@@ -52,6 +55,7 @@ class AppInspectorModuleImpl(private val reactContext: ReactApplicationContext) 
   companion object {
     const val NAME = "AppInspector"
     private const val WATCH_FRAME_TIMEOUT_MS = 3000L
+    private const val WINDOW_UNSEEDED = -1L
   }
 
   fun getConstants(): Map<String, Any> =
@@ -64,8 +68,20 @@ class AppInspectorModuleImpl(private val reactContext: ReactApplicationContext) 
       frameCount = 0
       uiFps = 0.0
       lastCpuTicks = -1L
-      windowStartNanos = System.nanoTime()
-      Choreographer.getInstance().postFrameCallback(this)
+      windowStartNanos = WINDOW_UNSEEDED
+
+      // UI FPS is only measured while the host is resumed: no frames run
+      // while it is paused, and that gap must not end up in a window.
+      val listener = object : LifecycleEventListener {
+        override fun onHostResume() = restartFrames()
+        override fun onHostPause() = stopFrames()
+        override fun onHostDestroy() {}
+      }
+      lifecycleListener = listener
+      reactContext.addLifecycleEventListener(listener)
+      if (reactContext.lifecycleState == LifecycleState.RESUMED) {
+        restartFrames()
+      }
 
       val runnable = object : Runnable {
         override fun run() {
@@ -89,13 +105,34 @@ class AppInspectorModuleImpl(private val reactContext: ReactApplicationContext) 
 
   private fun stopInternal() {
     monitoring = false
-    Choreographer.getInstance().removeFrameCallback(this)
+    lifecycleListener?.let { reactContext.removeLifecycleEventListener(it) }
+    lifecycleListener = null
+    stopFrames()
     emitRunnable?.let { workerHandler.removeCallbacks(it) }
     emitRunnable = null
   }
 
+  private fun stopFrames() {
+    Choreographer.getInstance().removeFrameCallback(this)
+  }
+
+  // Remove first: adding the listener may call onHostResume right away.
+  private fun restartFrames() {
+    if (!monitoring) return
+    windowStartNanos = WINDOW_UNSEEDED
+    frameCount = 0
+    stopFrames()
+    Choreographer.getInstance().postFrameCallback(this)
+  }
+
   override fun doFrame(frameTimeNanos: Long) {
     if (!monitoring) return
+    if (windowStartNanos == WINDOW_UNSEEDED) {
+      windowStartNanos = frameTimeNanos
+      frameCount = 0
+      Choreographer.getInstance().postFrameCallback(this)
+      return
+    }
     frameCount++
     val elapsed = (frameTimeNanos - windowStartNanos) / 1_000_000_000.0
     if (elapsed >= 1.0) {
@@ -225,6 +262,7 @@ class AppInspectorModuleImpl(private val reactContext: ReactApplicationContext) 
         map.putInt("status", call.status)
         map.putDouble("startedAt", call.startedAt.toDouble())
         map.putDouble("durationMs", call.durationMs.toDouble())
+        map.putBoolean("upgrade", call.upgrade)
         call.requestBody?.let { map.putString("requestBody", it) }
         call.responseBody?.let { map.putString("responseBody", it) }
         call.requestHeaders?.let { map.putMap("requestHeaders", it.toWritableMap()) }

@@ -1,5 +1,6 @@
 import { Share } from 'react-native';
-import { exportLogs, type ExportFormat } from './index';
+import type { ParsedSession } from '../modules/persistence';
+import { exportLogs, exportSession, type ExportFormat } from './index';
 
 /**
  * Open the native share sheet with the exported snapshot so a tester can attach
@@ -14,6 +15,15 @@ export async function shareLogs(
   const result = await Share.share({
     title: 'App Inspector session',
     message: exportLogs(format),
+  });
+  return result.action === Share.sharedAction;
+}
+
+/** @internal Share a saved (previous) session instead of the live one. */
+export async function shareSession(session: ParsedSession): Promise<boolean> {
+  const result = await Share.share({
+    title: 'App Inspector previous session',
+    message: exportSession(session),
   });
   return result.action === Share.sharedAction;
 }

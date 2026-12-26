@@ -331,7 +331,7 @@ describe('ScreenMonitor frozen frames', () => {
     expect(feed?.problems).toContainEqual({
       kind: 'fps',
       severity: 'error',
-      label: '2 frozen frame(s)',
+      label: '2 frozen frames',
     });
   });
 });

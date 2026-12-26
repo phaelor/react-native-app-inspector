@@ -1,10 +1,13 @@
 import type {
   ActionLogEntry,
+  ConsoleLogEntry,
   DeviceInfoSnapshot,
   NetworkLogEntry,
   PerformanceSample,
+  PushLogEntry,
   RenderStat,
   ScreenProfile,
+  SocketLogEntry,
   StartupTimings,
   TimelineEvent,
 } from './types';
@@ -19,9 +22,14 @@ export interface InspectorState {
   startup: StartupTimings;
   timeline: TimelineEvent[];
   screens: ScreenProfile[];
+  logs?: ConsoleLogEntry[];
+  pushes?: PushLogEntry[];
+  sockets?: SocketLogEntry[];
 }
 
 type Listener = (state: InspectorState) => void;
+
+const MAX_PUSHES = 100;
 
 function emptyState(): InspectorState {
   return {
@@ -33,6 +41,9 @@ function emptyState(): InspectorState {
     startup: { marks: [] },
     timeline: [],
     screens: [],
+    logs: [],
+    pushes: [],
+    sockets: [],
   };
 }
 
@@ -84,6 +95,11 @@ export class InspectorStore {
     this.emit();
   }
 
+  clearNetwork(): void {
+    this.state = { ...this.state, network: [] };
+    this.emit();
+  }
+
   pushAction(entry: ActionLogEntry): void {
     this.state = {
       ...this.state,
@@ -98,6 +114,46 @@ export class InspectorStore {
       performance: this.appended(this.state.performance, sample),
     };
     this.emit();
+  }
+
+  /** One batch per publish: a single copy however many lines arrived. */
+  pushLogs(entries: readonly ConsoleLogEntry[]): void {
+    if (entries.length === 0) {
+      return;
+    }
+    const merged = (this.state.logs ?? []).concat(entries);
+    this.state = {
+      ...this.state,
+      logs:
+        merged.length > this.maxEntries
+          ? merged.slice(merged.length - this.maxEntries)
+          : merged,
+    };
+    this.emit();
+  }
+
+  clearLogs(): void {
+    this.state = { ...this.state, logs: [] };
+    this.emit();
+  }
+
+  pushNotification(entry: PushLogEntry): void {
+    const merged = (this.state.pushes ?? []).concat(entry);
+    const cap = Math.min(MAX_PUSHES, this.maxEntries);
+    this.state = {
+      ...this.state,
+      pushes: merged.length > cap ? merged.slice(merged.length - cap) : merged,
+    };
+    this.emit();
+  }
+
+  setSockets(sockets: SocketLogEntry[]): void {
+    this.state = { ...this.state, sockets };
+    this.emit();
+  }
+
+  clearSockets(): void {
+    this.setSockets([]);
   }
 
   setRenders(renders: RenderStat[]): void {

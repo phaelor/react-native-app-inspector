@@ -1,8 +1,14 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import { AppState } from 'react-native';
 import type { ReactElement, ReactNode } from 'react';
 import { AppInspector } from '../core';
-import type { AppInspectorConfig } from '../core/types';
+import type { AppInspectorConfig, InspectorProblem } from '../core/types';
 import {
   createNavigationTracker,
   type NavigationRefLike,
@@ -37,6 +43,12 @@ export interface InspectorRootProps {
   modules?: AppInspectorConfig['modules'];
   network?: AppInspectorConfig['network'];
   maxEntries?: number;
+  /**
+   * Called for FPS drops, freezes, memory jumps and slow renders or taps. It
+   * may be added, removed or replaced at any time; a new function identity on
+   * re-render does not restart capture.
+   */
+  onProblem?: AppInspectorConfig['onProblem'];
 }
 
 /**
@@ -65,6 +77,7 @@ export function InspectorRoot({
   modules,
   network,
   maxEntries,
+  onProblem,
 }: InspectorRootProps): ReactElement {
   const [panelOpen, setPanelOpen] = useState(false);
   const [badgeVisible, setBadgeVisible] = useState(badge);
@@ -79,6 +92,13 @@ export function InspectorRoot({
     network,
     maxEntries,
   };
+
+  // A stable function registered once; it always calls the latest prop.
+  const onProblemRef = useRef(onProblem);
+  onProblemRef.current = onProblem;
+  const forwardProblem = useCallback((problem: InspectorProblem): void => {
+    onProblemRef.current?.(problem);
+  }, []);
 
   // Layout effect: runs before any child's passive effect, so requests fired
   // from children's mount effects are already captured.
@@ -95,20 +115,35 @@ export function InspectorRoot({
     if (modules) config.modules = modules;
     if (network) config.network = network;
     if (maxEntries !== undefined) config.maxEntries = maxEntries;
+    if (onProblemRef.current) config.onProblem = forwardProblem;
     AppInspector.configure(config);
     AppInspector.start();
     return () => AppInspector.stop();
-  }, [enabled]);
+  }, [enabled, forwardProblem]);
+
+  // The layout effect registers the handler only when it is set at start;
+  // this follows the prop afterwards without restarting capture.
+  const hasOnProblem = onProblem !== undefined;
+  useEffect(() => {
+    if (enabled) {
+      AppInspector.setProblemHandler(hasOnProblem ? forwardProblem : null);
+    }
+  }, [enabled, hasOnProblem, forwardProblem]);
 
   useEffect(() => {
     if (!enabled) {
       return undefined;
     }
     const sub = AppState.addEventListener('change', (state) => {
-      if (state === 'active') {
-        AppInspector.notifyAppActive();
-      }
+      AppInspector.notifyAppState(state);
     });
+    // Launched into the background (silent push, background fetch). 'inactive'
+    // is skipped: a normal iOS launch passes through it. No 'change' event
+    // follows an app that is already 'active', so that is forwarded too.
+    const current = AppState.currentState;
+    if (current === 'background' || current === 'active') {
+      AppInspector.notifyAppState(current);
+    }
     return () => sub.remove();
   }, [enabled]);
 

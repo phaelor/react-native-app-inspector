@@ -3,6 +3,7 @@
 
 #import <QuartzCore/CADisplayLink.h>
 #import <React/RCTUtils.h>
+#import <UIKit/UIKit.h>
 #import <mach/mach.h>
 #import <sys/sysctl.h>
 
@@ -11,6 +12,7 @@
   NSTimer *_emitTimer;
   NSInteger _frameCount;
   CFTimeInterval _windowStart;
+  BOOL _windowSeeded;
   double _uiFps;
   BOOL _hasListeners;
   CADisplayLink *_frameWatchLink;
@@ -57,11 +59,31 @@ RCT_EXPORT_METHOD(startMonitoring : (double)intervalMs) {
     [self stopInternal];
     self->_frameCount = 0;
     self->_uiFps = 0;
-    self->_windowStart = CACurrentMediaTime();
+    self->_windowSeeded = NO;
     self->_displayLink =
         [CADisplayLink displayLinkWithTarget:self selector:@selector(onFrame:)];
+    // UI FPS is only measured while the app is active. A link created while
+    // it is not (launch into the background) is un-paused by "did become
+    // active". RCTSharedApplication() is nil in an app extension.
+    UIApplication *application = RCTSharedApplication();
+    self->_displayLink.paused =
+        application != nil &&
+        application.applicationState != UIApplicationStateActive;
     [self->_displayLink addToRunLoop:[NSRunLoop mainRunLoop]
                              forMode:NSRunLoopCommonModes];
+    NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+    [center addObserver:self
+               selector:@selector(onAppInactive)
+                   name:UIApplicationWillResignActiveNotification
+                 object:nil];
+    [center addObserver:self
+               selector:@selector(onAppInactive)
+                   name:UIApplicationDidEnterBackgroundNotification
+                 object:nil];
+    [center addObserver:self
+               selector:@selector(onAppActive)
+                   name:UIApplicationDidBecomeActiveNotification
+                 object:nil];
     self->_emitTimer =
         [NSTimer scheduledTimerWithTimeInterval:(intervalMs / 1000.0)
                                          target:self
@@ -78,13 +100,40 @@ RCT_EXPORT_METHOD(stopMonitoring) {
 }
 
 - (void)stopInternal {
+  NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+  [center removeObserver:self
+                    name:UIApplicationWillResignActiveNotification
+                  object:nil];
+  [center removeObserver:self
+                    name:UIApplicationDidEnterBackgroundNotification
+                  object:nil];
+  [center removeObserver:self
+                    name:UIApplicationDidBecomeActiveNotification
+                  object:nil];
   [_displayLink invalidate];
   _displayLink = nil;
   [_emitTimer invalidate];
   _emitTimer = nil;
 }
 
+- (void)onAppInactive {
+  _displayLink.paused = YES;
+}
+
+// The window restarts from the first frame after the app is back, so the
+// time away is never divided into a few frames.
+- (void)onAppActive {
+  _windowSeeded = NO;
+  _displayLink.paused = NO;
+}
+
 - (void)onFrame:(CADisplayLink *)link {
+  if (!_windowSeeded) {
+    _windowSeeded = YES;
+    _windowStart = link.timestamp;
+    _frameCount = 0;
+    return;
+  }
   _frameCount += 1;
   CFTimeInterval elapsed = link.timestamp - _windowStart;
   if (elapsed >= 1.0) {

@@ -134,6 +134,7 @@ export class PerformanceMonitor {
   private frameHandle: number | null = null;
   private windowStart: number | null = null;
   private lastFrameTs: number | null = null;
+  private paused = false;
 
   constructor(options: PerformanceMonitorOptions = {}) {
     this.options = {
@@ -162,6 +163,7 @@ export class PerformanceMonitor {
     if (this.frameHandle !== null) {
       return;
     }
+    this.paused = false;
     this.window.reset();
     this.windowStart = null;
     this.lastFrameTs = null;
@@ -178,8 +180,33 @@ export class PerformanceMonitor {
     this.window.reset();
   }
 
+  /**
+   * Suspend a running loop while the app is not active: on iOS the timers
+   * behind `requestAnimationFrame` stop being display-paced then and the loop
+   * spins. Nothing is sampled or reported for the time spent paused.
+   */
+  pause(): void {
+    if (this.frameHandle === null) {
+      return;
+    }
+    this.options.cancelFrame(this.frameHandle);
+    this.frameHandle = null;
+    this.paused = true;
+  }
+
+  /** Undo {@link pause} with a fresh window; otherwise {@link resetFrameGap}. */
+  resume(): void {
+    if (!this.paused) {
+      this.resetFrameGap();
+      return;
+    }
+    this.paused = false;
+    this.start();
+  }
+
   /** Stop the loop and cancel the pending frame. */
   stop(): void {
+    this.paused = false;
     if (this.frameHandle !== null) {
       this.options.cancelFrame(this.frameHandle);
       this.frameHandle = null;
@@ -201,7 +228,10 @@ export class PerformanceMonitor {
 
     if (ts - this.windowStart >= this.options.sampleIntervalMs) {
       this.emitSample(ts);
+      // The boundary frame seeds the next window, or the interval between it
+      // and the next frame would never be measured.
       this.window.reset();
+      this.window.record(ts);
       this.windowStart = ts;
     }
 

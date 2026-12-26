@@ -1,3 +1,9 @@
+import {
+  DEFAULT_CORRELATION_WINDOW_MS,
+  correlateEvents,
+  latestProblem,
+} from '../../core/correlate';
+import { NETWORK_ENTRY_ID_KEY } from '../../core/eventData';
 import type {
   TimelineCorrelation,
   TimelineEvent,
@@ -12,8 +18,8 @@ export interface TimelineOptions {
   maxEvents?: number;
   /** Wall clock (epoch ms). Defaults to `Date.now`. */
   now?: () => number;
-  /** Called whenever the event list changes. */
-  onChange?: (events: TimelineEvent[]) => void;
+  /** Called whenever the event list changes; `added` is the new event, if any. */
+  onChange?: (events: TimelineEvent[], added?: TimelineEvent) => void;
   /** Network duration (ms) at/above which a request is "slow". Default 1000. */
   slowNetworkMs?: number;
   /** Render duration (ms) at/above which a commit lands on the timeline. Default 50. */
@@ -73,7 +79,8 @@ export class Timeline {
       fpsWarn: options.fpsWarn ?? 45,
       fpsError: options.fpsError ?? 30,
       memoryJumpMb: options.memoryJumpMb ?? 50,
-      correlationWindowMs: options.correlationWindowMs ?? 2000,
+      correlationWindowMs:
+        options.correlationWindowMs ?? DEFAULT_CORRELATION_WINDOW_MS,
       idFactory: options.idFactory ?? randomId,
     };
     this.sessionId = this.options.idFactory();
@@ -82,6 +89,10 @@ export class Timeline {
 
   getSessionId(): string {
     return this.sessionId;
+  }
+
+  getStartedAt(): number {
+    return this.startedAt;
   }
 
   getCurrentScreen(): string | undefined {
@@ -114,7 +125,7 @@ export class Timeline {
     if (this.events.length > this.options.maxEvents) {
       this.events.shift();
     }
-    this.options.onChange([...this.events]);
+    this.options.onChange([...this.events], event);
     return event;
   }
 
@@ -182,19 +193,31 @@ export class Timeline {
     });
   }
 
-  trackNetwork(input: NetworkEventInput): TimelineEvent {
+  /**
+   * `operation` names a GraphQL request: its label replaces the path, and a
+   * response with errors is an error however fast it was.
+   */
+  trackNetwork(
+    input: NetworkEventInput,
+    operation?: { label: string; failed: boolean },
+    entryId?: string,
+  ): TimelineEvent {
     const severity: TimelineSeverity =
-      input.durationMs >= this.options.slowNetworkMs * 3
+      operation?.failed || input.durationMs >= this.options.slowNetworkMs * 3
         ? 'error'
         : input.durationMs >= this.options.slowNetworkMs
           ? 'warn'
           : 'info';
     return this.add({
       type: 'network',
-      label: `${input.method} ${shortUrl(input.url)}`,
+      label: `${input.method} ${operation ? operation.label : shortUrl(input.url)}`,
       durationMs: Math.round(input.durationMs),
       severity,
-      data: { url: input.url, status: input.status },
+      data: {
+        url: input.url,
+        status: input.status,
+        ...(entryId !== undefined && { [NETWORK_ENTRY_ID_KEY]: entryId }),
+      },
     });
   }
 
@@ -248,30 +271,15 @@ export class Timeline {
    * to the most recent one) and treat them as likely causes.
    */
   correlate(target?: TimelineEvent): TimelineCorrelation | null {
-    const event = target ?? this.lastProblem();
+    const event = target ?? latestProblem(this.events);
     if (!event) {
       return null;
     }
-    const from = event.timestamp - this.options.correlationWindowMs;
-    const causes = this.events
-      .filter(
-        (candidate) =>
-          candidate.id !== event.id &&
-          candidate.timestamp <= event.timestamp &&
-          candidate.timestamp >= from &&
-          (candidate.type === 'render' ||
-            candidate.type === 'network' ||
-            candidate.type === 'navigation' ||
-            candidate.type === 'memory') &&
-          (candidate.severity !== 'info' || candidate.durationMs !== undefined),
-      )
-      .sort((a, b) => a.timestamp - b.timestamp);
-
-    return {
+    return correlateEvents(
+      this.events,
       event,
-      causes: causes.map((cause) => ({ ...cause })),
-      summary: causes.length ? this.describeCauses(causes) : null,
-    };
+      this.options.correlationWindowMs,
+    );
   }
 
   /** Export the session as a portable object. */
@@ -283,38 +291,21 @@ export class Timeline {
     };
   }
 
+  /** Drop events, all or one type's, keeping the session clock running. */
+  removeEvents(type?: TimelineEventType): void {
+    const kept =
+      type === undefined
+        ? []
+        : this.events.filter((event) => event.type !== type);
+    this.events.length = 0;
+    this.events.push(...kept);
+    this.options.onChange([...this.events]);
+  }
+
   /** Clear events and restart the session clock (keeps the session id). */
   clear(): void {
     this.events.length = 0;
     this.startedAt = this.options.now();
     this.options.onChange([]);
-  }
-
-  private lastProblem(): TimelineEvent | undefined {
-    for (let i = this.events.length - 1; i >= 0; i--) {
-      const event = this.events[i];
-      if (event && (event.type === 'fps' || event.severity !== 'info')) {
-        return event;
-      }
-    }
-    return undefined;
-  }
-
-  private describeCauses(causes: TimelineEvent[]): string {
-    const parts = causes.map((cause) => {
-      switch (cause.type) {
-        case 'render':
-          return `${cause.label} render (${cause.durationMs}ms)`;
-        case 'network':
-          return `${cause.label} (${cause.durationMs}ms)`;
-        case 'navigation':
-          return `navigation → ${cause.label}`;
-        case 'memory':
-          return cause.label;
-        default:
-          return cause.label;
-      }
-    });
-    return `Possible cause: ${parts.join(' + ')}`;
   }
 }

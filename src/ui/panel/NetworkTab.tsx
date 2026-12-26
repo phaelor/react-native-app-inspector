@@ -1,205 +1,225 @@
-import { useState } from 'react';
-import type { ReactElement } from 'react';
-import {
-  FlatList,
-  ScrollView,
-  Text,
-  TouchableOpacity,
-  View,
-} from 'react-native';
+import { memo, useMemo, useState } from 'react';
+import type { ReactElement, ReactNode } from 'react';
+import { FlatList, View } from 'react-native';
+import { NETWORK_ENTRY_ID_KEY } from '../../core';
 import type { InspectorState } from '../../core';
-import type { NetworkLogEntry } from '../../core/types';
-import { Row } from './Row';
-import { CopyButton } from './CopyButton';
-import { usePanelStyles } from './styles';
+import type { NetworkLogEntry, TimelineEvent } from '../../core/types';
+import { operationLabel } from '../../modules/network/graphql';
+import { useScrollToNewest } from '../replay/useScrollToNewest';
+import type { ReplayView } from '../replay/view';
+import { EmptyState } from './EmptyState';
+import { formatDuration } from './duration';
+import { LargeTitle } from './LargeTitle';
+import { RequestDetail } from './RequestDetail';
+import { isFailedRequest } from './requestInfo';
+import { RequestRow } from './RequestRow';
+import { SearchField } from './SearchField';
+import { SegmentSwitch } from './SegmentSwitch';
+import { WideRowSeparator, useListHead } from './sectionParts';
+import { themed } from './themed';
 import { useSelection, type SelectionProps } from './useSelection';
-import type { Theme } from '../theme';
 
-/** Entries are recorded on completion, so a missing status means no response. */
-export function isFailedRequest(entry: NetworkLogEntry): boolean {
-  return entry.status === undefined || entry.status >= 400;
+export { isFailedRequest, splitUrl } from './requestInfo';
+
+const useStyles = themed(() => ({
+  fill: { flex: 1 },
+  head: { paddingHorizontal: 16 },
+  content: { paddingHorizontal: 16, paddingBottom: 24 },
+}));
+
+type Filter = 'all' | 'failed' | 'graphql';
+
+const NO_PENDING: readonly NetworkLogEntry[] = [];
+
+const isGraphql = (entry: NetworkLogEntry): boolean =>
+  entry.graphql !== undefined;
+
+/** Time since the request started, when it was still running at the moment. */
+function elapsed(
+  entry: NetworkLogEntry,
+  t: number | undefined,
+  pending: readonly NetworkLogEntry[],
+): number | undefined {
+  return t !== undefined && pending.includes(entry)
+    ? Math.max(0, Math.round(t - entry.startedAt))
+    : undefined;
 }
 
-function statusColor(status: number | undefined, theme: Theme): string {
-  if (status === undefined || status >= 400) {
-    return theme.bad;
+/** The screen each request finished on, by entry id. */
+function screensByEntry(
+  events: readonly TimelineEvent[],
+): ReadonlyMap<string, string> {
+  const screens = new Map<string, string>();
+  for (const event of events) {
+    const id = event.data?.[NETWORK_ENTRY_ID_KEY];
+    if (typeof id === 'string' && event.screen) {
+      screens.set(id, event.screen);
+    }
   }
-  if (status >= 300) {
-    return theme.warn;
-  }
-  return theme.good;
+  return screens;
 }
 
-function body(value: unknown): string | null {
-  if (value === undefined || value === null || value === '') {
-    return null;
+function summary(
+  finished: readonly NetworkLogEntry[],
+  waiting: number,
+): string | undefined {
+  const count = finished.length + waiting;
+  if (count === 0) {
+    return undefined;
   }
-  return typeof value === 'string' ? value : JSON.stringify(value, null, 2);
+  const total = `${count} ${count === 1 ? 'request' : 'requests'}`;
+  let sum = 0;
+  let timed = 0;
+  for (const { durationMs } of finished) {
+    if (durationMs !== undefined) {
+      sum += durationMs;
+      timed += 1;
+    }
+  }
+  return timed > 0
+    ? `${total} · ${formatDuration(Math.round(sum / timed))} average`
+    : total;
 }
 
-export function splitUrl(url: string): { host: string; path: string } {
-  const match = /^[a-z][a-z\d+.-]*:\/\/([^/?#]*)(.*)$/i.exec(url);
-  if (!match) {
-    return { host: '', path: url };
-  }
-  return { host: match[1] ?? '', path: match[2] || '/' };
-}
-
-const shellQuote = (text: string): string => `'${text.replace(/'/g, `'\\''`)}'`;
-
-function headerLines(
-  headers: Record<string, string> | undefined,
-): string | null {
-  if (!headers) {
-    return null;
-  }
-  const lines = Object.entries(headers).map(
-    ([name, value]) => `${name}: ${value}`,
-  );
-  return lines.length > 0 ? lines.join('\n') : null;
-}
-
-function asCurl(entry: NetworkLogEntry): string {
-  const parts = [`curl -X ${entry.method} ${shellQuote(entry.url)}`];
-  for (const [name, value] of Object.entries(entry.requestHeaders ?? {})) {
-    parts.push(`  -H ${shellQuote(`${name}: ${value}`)}`);
-  }
-  const req = body(entry.requestBody);
-  if (req) {
-    parts.push(`  -d ${shellQuote(req)}`);
-  }
-  return parts.join(' \\\n');
-}
-
-function NetworkDetail({
-  entry,
-  onBack,
+function RequestList({
+  state,
+  search,
+  onSearchChange,
+  view,
+  pending,
+  t,
+  filter,
+  onFilterChange,
+  onSelect,
+  switcher,
 }: {
-  entry: NetworkLogEntry;
-  onBack: () => void;
+  state: InspectorState;
+  search: string;
+  onSearchChange?: (text: string) => void;
+  view?: ReplayView;
+  pending: readonly NetworkLogEntry[];
+  t?: number;
+  filter: Filter;
+  onFilterChange: (filter: Filter) => void;
+  onSelect: (id: string) => void;
+  switcher?: ReactNode;
 }): ReactElement {
-  const { styles, theme } = usePanelStyles();
-  const req = body(entry.requestBody);
-  const res = body(entry.responseBody);
-  const reqHeaders = headerLines(entry.requestHeaders);
-  const resHeaders = headerLines(entry.responseHeaders);
+  const { styles } = useStyles();
+  const placeHead = useListHead();
+  const query = search.trim().toLowerCase();
+  const matches = (e: NetworkLogEntry): boolean =>
+    query === '' ||
+    e.url.toLowerCase().includes(query) ||
+    e.method.toLowerCase().includes(query) ||
+    (e.graphql !== undefined &&
+      operationLabel(e.graphql).toLowerCase().includes(query));
+  const finished = state.network
+    .filter(
+      (e) =>
+        filter === 'all' ||
+        (filter === 'failed' ? isFailedRequest(e) : isGraphql(e)),
+    )
+    .filter(matches)
+    .reverse();
+  // Not finished at the shown moment, so neither failed nor counted as such.
+  const waiting =
+    filter === 'failed'
+      ? NO_PENDING
+      : pending
+          .filter((e) => filter === 'all' || isGraphql(e))
+          .filter(matches)
+          .reverse();
+  const rows = [...waiting, ...finished];
+  const empty = state.network.length === 0 && pending.length === 0;
+  const failed = state.network.filter(isFailedRequest).length;
+  const segments: Array<{ key: Filter; label: string }> = [
+    { key: 'all', label: 'All' },
+    { key: 'failed', label: failed > 0 ? `Failed · ${failed}` : 'Failed' },
+  ];
+  if (
+    filter === 'graphql' ||
+    state.network.some(isGraphql) ||
+    pending.some(isGraphql)
+  ) {
+    segments.push({ key: 'graphql', label: 'GraphQL' });
+  }
+  const screens = useMemo(
+    () => screensByEntry(state.timeline),
+    [state.timeline],
+  );
+
+  const list = useScrollToNewest<NetworkLogEntry>(view, rows[0]?.id);
+
+  const head = placeHead(
+    <View style={styles.head}>
+      <LargeTitle
+        title="Network"
+        subtitle={summary(state.network, pending.length)}
+      />
+      {onSearchChange ? (
+        <SearchField
+          testID="inspector-network-search"
+          placeholder="Search requests…"
+          value={search}
+          onChangeText={onSearchChange}
+        />
+      ) : null}
+      {switcher}
+      {empty ? null : (
+        <SegmentSwitch<Filter>
+          testID="inspector-network-filter"
+          segments={segments}
+          value={filter}
+          onChange={onFilterChange}
+        />
+      )}
+    </View>,
+  );
+
   return (
-    <View>
-      <TouchableOpacity
-        accessibilityRole="button"
-        onPress={onBack}
-        style={styles.back}
-      >
-        <Text style={styles.backText}>‹ Back to network</Text>
-      </TouchableOpacity>
-      <Row label="method" value={entry.method} />
-      <Row label="url" value={entry.url} />
-      <Row
-        label="status"
-        value={
-          entry.status !== undefined ? String(entry.status) : 'no response'
+    <View style={styles.fill}>
+      {head.above}
+      <FlatList
+        ref={list}
+        style={styles.fill}
+        contentContainerStyle={styles.content}
+        data={rows}
+        keyExtractor={(entry) => entry.id}
+        renderItem={({ item }) => (
+          <RequestRow
+            entry={item}
+            screen={screens.get(item.id)}
+            onSelect={onSelect}
+            pendingMs={elapsed(item, t, pending)}
+          />
+        )}
+        ItemSeparatorComponent={WideRowSeparator}
+        initialNumToRender={20}
+        windowSize={7}
+        maxToRenderPerBatch={20}
+        keyboardShouldPersistTaps="handled"
+        ListHeaderComponent={head.inside}
+        ListEmptyComponent={
+          <EmptyState
+            message={
+              empty
+                ? !view
+                  ? 'No requests captured yet. `fetch` and XMLHttpRequest are logged automatically.'
+                  : view.previous && view.total.network === 0
+                    ? 'No network requests in this saved session. Finished requests are on the Timeline screen.'
+                    : !view.previous && !view.present.network
+                      ? 'Network capture is off.'
+                      : 'No requests before this moment.'
+                : filter === 'failed' && query === ''
+                  ? 'No failed requests.'
+                  : filter === 'graphql' && query === ''
+                    ? 'No GraphQL requests.'
+                    : 'No requests match this search.'
+            }
+          />
         }
       />
-      {entry.durationMs !== undefined ? (
-        <Row label="duration" value={`${Math.round(entry.durationMs)} ms`} />
-      ) : null}
-
-      <Text style={styles.sectionTitle}>cURL</Text>
-      <View style={styles.codeBlock}>
-        <Text style={styles.codeText} selectable>
-          {asCurl(entry)}
-        </Text>
-      </View>
-      <CopyButton label="Copy cURL" getText={() => asCurl(entry)} />
-
-      {reqHeaders ? (
-        <>
-          <Text style={styles.sectionTitle}>Request headers</Text>
-          <View style={styles.codeBlock}>
-            <Text style={styles.codeText} selectable>
-              {reqHeaders}
-            </Text>
-          </View>
-        </>
-      ) : null}
-
-      {req ? (
-        <>
-          <Text style={styles.sectionTitle}>Request body</Text>
-          <View style={styles.codeBlock}>
-            <Text style={styles.codeText} selectable>
-              {req}
-            </Text>
-          </View>
-        </>
-      ) : null}
-
-      {resHeaders ? (
-        <>
-          <Text style={styles.sectionTitle}>Response headers</Text>
-          <View style={styles.codeBlock}>
-            <Text style={styles.codeText} selectable>
-              {resHeaders}
-            </Text>
-          </View>
-        </>
-      ) : null}
-
-      {res ? (
-        <>
-          <Text style={styles.sectionTitle}>Response body</Text>
-          <View style={styles.codeBlock}>
-            <Text style={styles.codeText} selectable>
-              {res}
-            </Text>
-          </View>
-        </>
-      ) : (
-        <Text style={[styles.empty, { color: theme.faint }]}>
-          No response body captured.
-        </Text>
-      )}
     </View>
-  );
-}
-
-function NetworkRow({
-  entry,
-  onPress,
-}: {
-  entry: NetworkLogEntry;
-  onPress: () => void;
-}): ReactElement {
-  const { styles, theme } = usePanelStyles();
-  const { host, path } = splitUrl(entry.url);
-  return (
-    <TouchableOpacity
-      accessibilityRole="button"
-      onPress={onPress}
-      style={styles.netRow}
-    >
-      <View style={styles.methodChip}>
-        <Text style={styles.methodText}>{entry.method}</Text>
-      </View>
-      <View style={styles.netUrlCol}>
-        <Text style={styles.netUrl} numberOfLines={1} ellipsizeMode="middle">
-          {path}
-        </Text>
-        {host ? (
-          <Text style={styles.netHost} numberOfLines={1}>
-            {host}
-          </Text>
-        ) : null}
-      </View>
-      {entry.durationMs !== undefined ? (
-        <Text style={styles.netMeta}>{Math.round(entry.durationMs)}ms</Text>
-      ) : null}
-      <Text
-        style={[styles.netStatus, { color: statusColor(entry.status, theme) }]}
-      >
-        {entry.status ?? 'ERR'}
-      </Text>
-    </TouchableOpacity>
   );
 }
 
@@ -207,97 +227,60 @@ function NetworkRow({
  * Captured HTTP requests: virtualized list with method, status and timing;
  * tap for request/response bodies. Owns its scrolling.
  */
-const FILTERS = [
-  { key: 'all', label: 'All' },
-  { key: 'failed', label: 'Failed' },
-] as const;
-
-export function NetworkTab({
+function NetworkTabBase({
   state,
   search = '',
+  onSearchChange,
+  view,
+  pending = NO_PENDING,
+  t,
+  switcher,
   ...selection
 }: {
   state: InspectorState;
   search?: string;
+  onSearchChange?: (text: string) => void;
+  view?: ReplayView;
+  /** Requests started by the shown moment and not finished at it. */
+  pending?: readonly NetworkLogEntry[];
+  /** The shown moment; needed only with `pending`. */
+  t?: number;
+  /** Drawn under the search field of the list. */
+  switcher?: ReactNode;
 } & SelectionProps): ReactElement {
-  const { styles } = usePanelStyles();
-  const [filter, setFilter] = useState<(typeof FILTERS)[number]['key']>('all');
-  const [selectedId, setSelectedId] = useSelection(selection, (id) =>
-    state.network.some((e) => e.id === id),
+  const [filter, setFilter] = useState<Filter>('all');
+  const [selectedId, setSelectedId] = useSelection(
+    selection,
+    (id) =>
+      state.network.some((e) => e.id === id) ||
+      pending.some((e) => e.id === id),
   );
 
   const selected = selectedId
-    ? state.network.find((e) => e.id === selectedId)
+    ? (state.network.find((e) => e.id === selectedId) ??
+      pending.find((e) => e.id === selectedId))
     : undefined;
-  if (selected) {
-    return (
-      <ScrollView
-        style={[styles.body, styles.bodyFill]}
-        contentContainerStyle={styles.bodyInner}
-      >
-        <NetworkDetail entry={selected} onBack={() => setSelectedId(null)} />
-      </ScrollView>
-    );
-  }
-
-  const query = search.trim().toLowerCase();
-  const rows = state.network
-    .filter((e) => filter === 'all' || isFailedRequest(e))
-    .filter(
-      (e) =>
-        query === '' ||
-        e.url.toLowerCase().includes(query) ||
-        e.method.toLowerCase().includes(query),
-    )
-    .reverse();
-
-  return (
-    <FlatList
-      style={[styles.body, styles.bodyFill]}
-      contentContainerStyle={styles.bodyInner}
-      data={rows}
-      keyExtractor={(entry) => entry.id}
-      renderItem={({ item }) => (
-        <NetworkRow entry={item} onPress={() => setSelectedId(item.id)} />
-      )}
-      initialNumToRender={20}
-      keyboardShouldPersistTaps="handled"
-      ListHeaderComponent={
-        state.network.length === 0 ? undefined : (
-          <View style={styles.filterRow}>
-            {FILTERS.map((option) => (
-              <TouchableOpacity
-                key={option.key}
-                accessibilityRole="button"
-                accessibilityState={{ selected: filter === option.key }}
-                onPress={() => setFilter(option.key)}
-                style={[
-                  styles.chip,
-                  filter === option.key && styles.chipActive,
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.chipText,
-                    filter === option.key && styles.chipTextActive,
-                  ]}
-                >
-                  {option.label}
-                </Text>
-              </TouchableOpacity>
-            ))}
-          </View>
-        )
-      }
-      ListEmptyComponent={
-        <Text style={styles.empty}>
-          {state.network.length === 0
-            ? 'No requests captured yet. `fetch` and XMLHttpRequest are logged automatically.'
-            : filter === 'failed' && query === ''
-              ? 'No failed requests.'
-              : 'No requests match this search.'}
-        </Text>
-      }
+  return selected ? (
+    <RequestDetail
+      entry={selected}
+      events={state.timeline}
+      pendingMs={elapsed(selected, t, pending)}
+      saved={view?.previous}
+    />
+  ) : (
+    <RequestList
+      state={state}
+      search={search}
+      onSearchChange={onSearchChange}
+      view={view}
+      pending={pending}
+      t={t}
+      filter={filter}
+      onFilterChange={setFilter}
+      onSelect={setSelectedId}
+      switcher={switcher}
     />
   );
 }
+
+export const NetworkTab = memo(NetworkTabBase);

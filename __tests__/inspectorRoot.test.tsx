@@ -1,8 +1,12 @@
 import { act, fireEvent, render } from '@testing-library/react-native';
-import { Text } from 'react-native';
+import { AppState, Text } from 'react-native';
+import type { AppStateStatus } from 'react-native';
 import { InspectorRoot } from '../src/ui';
 import { AppInspector } from '../src/core';
+import { resetQuiet } from '../src/core/quiet';
+import type { InspectorProblem } from '../src/core/types';
 import type { NavigationStateLike } from '../src/modules/navigation';
+import { goBack, openSection } from './helpers/shell';
 
 /** A fake React Navigation container ref with a controllable state stream. */
 function fakeNavigationRef(initialRoute: string) {
@@ -91,6 +95,265 @@ describe('<InspectorRoot />', () => {
     configure.mockRestore();
   });
 
+  describe('onProblem', () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+      resetQuiet();
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    function freeze(): void {
+      act(() => {
+        AppInspector.getTimeline().trackFreeze(600);
+        jest.advanceTimersByTime(300);
+      });
+    }
+
+    it('forwards the handler to configure() and delivers problems to it', () => {
+      const configure = jest.spyOn(AppInspector, 'configure');
+      const onProblem = jest.fn<void, [InspectorProblem]>();
+      render(
+        <InspectorRoot onProblem={onProblem}>
+          <Text>app</Text>
+        </InspectorRoot>,
+      );
+      expect(configure).toHaveBeenCalledWith({
+        enabled: true,
+        onProblem: expect.any(Function),
+      });
+      freeze();
+      expect(onProblem).toHaveBeenCalledTimes(1);
+      expect(onProblem.mock.calls[0]?.[0]).toMatchObject({
+        kind: 'frozen-frame',
+        durationMs: 600,
+      });
+      configure.mockRestore();
+    });
+
+    it('calls the latest handler after a re-render without restarting capture', () => {
+      const start = jest.spyOn(AppInspector, 'start');
+      const first = jest.fn();
+      const second = jest.fn();
+      const { rerender } = render(
+        <InspectorRoot onProblem={first}>
+          <Text>app</Text>
+        </InspectorRoot>,
+      );
+      rerender(
+        <InspectorRoot onProblem={second}>
+          <Text>app</Text>
+        </InspectorRoot>,
+      );
+      expect(start).toHaveBeenCalledTimes(1);
+      freeze();
+      expect(first).not.toHaveBeenCalled();
+      expect(second).toHaveBeenCalledTimes(1);
+      start.mockRestore();
+    });
+
+    it('calls a handler that appears after the first render, without restarting capture', () => {
+      const start = jest.spyOn(AppInspector, 'start');
+      const onProblem = jest.fn();
+      const { rerender } = render(
+        <InspectorRoot onProblem={undefined}>
+          <Text>app</Text>
+        </InspectorRoot>,
+      );
+      rerender(
+        <InspectorRoot onProblem={onProblem}>
+          <Text>app</Text>
+        </InspectorRoot>,
+      );
+      freeze();
+      expect(onProblem).toHaveBeenCalledTimes(1);
+      expect(start).toHaveBeenCalledTimes(1);
+      start.mockRestore();
+    });
+
+    it('queues nothing once the handler is removed', () => {
+      const onProblem = jest.fn();
+      const { rerender } = render(
+        <InspectorRoot onProblem={onProblem}>
+          <Text>app</Text>
+        </InspectorRoot>,
+      );
+      rerender(
+        <InspectorRoot onProblem={undefined}>
+          <Text>app</Text>
+        </InspectorRoot>,
+      );
+      const timers = jest.getTimerCount();
+      act(() => {
+        AppInspector.getTimeline().trackFreeze(600);
+      });
+      expect(jest.getTimerCount()).toBe(timers);
+      act(() => {
+        jest.advanceTimersByTime(1000);
+      });
+      expect(onProblem).not.toHaveBeenCalled();
+    });
+
+    it('never calls the handler while disabled', () => {
+      const configure = jest.spyOn(AppInspector, 'configure');
+      const start = jest.spyOn(AppInspector, 'start');
+      const onProblem = jest.fn();
+      render(
+        <InspectorRoot enabled={false} onProblem={onProblem}>
+          <Text>app</Text>
+        </InspectorRoot>,
+      );
+      freeze();
+      expect(onProblem).not.toHaveBeenCalled();
+      expect(configure).not.toHaveBeenCalled();
+      expect(start).not.toHaveBeenCalled();
+      configure.mockRestore();
+      start.mockRestore();
+    });
+
+    it('drops a pending problem on unmount', () => {
+      const onProblem = jest.fn();
+      const { unmount } = render(
+        <InspectorRoot onProblem={onProblem}>
+          <Text>app</Text>
+        </InspectorRoot>,
+      );
+      act(() => {
+        AppInspector.getTimeline().trackFreeze(600);
+      });
+      unmount();
+      act(() => {
+        jest.advanceTimersByTime(1000);
+      });
+      expect(onProblem).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('AppState', () => {
+    function captureAppState(currentState: AppStateStatus) {
+      let listener: ((state: AppStateStatus) => void) | undefined;
+      const remove = jest.fn();
+      jest.spyOn(AppState, 'addEventListener').mockImplementation((_, cb) => {
+        listener = cb;
+        return { remove };
+      });
+      Object.defineProperty(AppState, 'currentState', {
+        value: currentState,
+        configurable: true,
+      });
+      return {
+        remove,
+        emit: (state: AppStateStatus) => listener?.(state),
+      };
+    }
+
+    const originalCurrentState = Object.getOwnPropertyDescriptor(
+      AppState,
+      'currentState',
+    );
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+      if (originalCurrentState) {
+        Object.defineProperty(AppState, 'currentState', originalCurrentState);
+      }
+    });
+
+    it('forwards every state change and stops listening on unmount', () => {
+      const notify = jest.spyOn(AppInspector, 'notifyAppState');
+      const { emit, remove } = captureAppState('active');
+      const { unmount } = render(
+        <InspectorRoot>
+          <Text>app</Text>
+        </InspectorRoot>,
+      );
+      notify.mockClear();
+      emit('inactive');
+      emit('background');
+      emit('active');
+      expect(notify.mock.calls).toEqual([
+        ['inactive'],
+        ['background'],
+        ['active'],
+      ]);
+      unmount();
+      expect(remove).toHaveBeenCalledTimes(1);
+    });
+
+    it('pauses at mount when the app was launched in the background', () => {
+      const notify = jest.spyOn(AppInspector, 'notifyAppState');
+      captureAppState('background');
+      render(
+        <InspectorRoot>
+          <Text>app</Text>
+        </InspectorRoot>,
+      );
+      expect(notify.mock.calls).toEqual([['background']]);
+    });
+
+    it('registers no AppState listener while disabled', () => {
+      const notify = jest.spyOn(AppInspector, 'notifyAppState');
+      captureAppState('background');
+      const add = jest.mocked(AppState.addEventListener);
+      add.mockClear();
+      render(
+        <InspectorRoot enabled={false}>
+          <Text>app</Text>
+        </InspectorRoot>,
+      );
+      expect(add).not.toHaveBeenCalled();
+      expect(notify).not.toHaveBeenCalled();
+    });
+
+    it('pauses once when enabled flips on while in the background', () => {
+      const notify = jest.spyOn(AppInspector, 'notifyAppState');
+      captureAppState('background');
+      const { rerender } = render(
+        <InspectorRoot enabled={false}>
+          <Text>app</Text>
+        </InspectorRoot>,
+      );
+      expect(notify).not.toHaveBeenCalled();
+      rerender(
+        <InspectorRoot enabled>
+          <Text>app</Text>
+        </InspectorRoot>,
+      );
+      expect(notify.mock.calls).toEqual([['background']]);
+    });
+
+    it('knows at mount that the app is already in front', () => {
+      const notify = jest.spyOn(AppInspector, 'notifyAppState');
+      captureAppState('active');
+      render(
+        <InspectorRoot>
+          <Text>app</Text>
+        </InspectorRoot>,
+      );
+      expect(notify.mock.calls).toEqual([['active']]);
+      AppInspector.trackPush({});
+      expect(AppInspector.getState().pushes?.at(-1)?.appState).toBe(
+        'foreground',
+      );
+    });
+
+    it.each<AppStateStatus>(['inactive', 'unknown'])(
+      'forwards nothing at mount for %s',
+      (state) => {
+        const notify = jest.spyOn(AppInspector, 'notifyAppState');
+        captureAppState(state);
+        render(
+          <InspectorRoot>
+            <Text>app</Text>
+          </InspectorRoot>,
+        );
+        expect(notify).not.toHaveBeenCalled();
+      },
+    );
+  });
+
   it('opens the panel from a badge tap and closes it again', () => {
     const { getByLabelText, getByText, queryByText } = render(
       <InspectorRoot>
@@ -100,7 +363,7 @@ describe('<InspectorRoot />', () => {
     expect(queryByText('Inspector')).toBeNull();
     fireEvent.press(getByLabelText('Open inspector'));
     expect(getByText('Inspector')).toBeTruthy();
-    fireEvent.press(getByText('Close'));
+    fireEvent.press(getByText('Done'));
     expect(queryByText('Inspector')).toBeNull();
   });
 
@@ -111,9 +374,10 @@ describe('<InspectorRoot />', () => {
       </InspectorRoot>,
     );
     fireEvent.press(getByLabelText('Open inspector'));
-    fireEvent.press(getByText('Settings'));
+    openSection('settings');
     fireEvent(getByLabelText('Toggle floating badge'), 'valueChange', false);
-    fireEvent.press(getByText('Close'));
+    goBack();
+    fireEvent.press(getByText('Done'));
     expect(queryByLabelText('Open inspector')).toBeNull();
   });
 

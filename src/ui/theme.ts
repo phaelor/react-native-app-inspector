@@ -1,8 +1,39 @@
 import { createContext, useContext } from 'react';
 import { useColorScheme } from 'react-native';
+import { useAppearance } from './appearance';
+
+/** Panel colours. Optional in {@link Theme}: derived from the base tokens. */
+interface PanelTokens {
+  groupedBg: string;
+  listBg: string;
+  card: string;
+  /** A card sitting on the list background. */
+  cardOnList: string;
+  label: string;
+  secondary: string;
+  separator: string;
+  statDivider: string;
+  link: string;
+  /** Fill of primary buttons and chart lines. */
+  primary: string;
+  primaryText: string;
+  goodText: string;
+  warnText: string;
+  warnDot: string;
+  badText: string;
+  neutralDot: string;
+  chevron: string;
+  field: string;
+  /** A field on the grouped background. */
+  fieldGrouped: string;
+  iconTile: string;
+  switchOn: string;
+  segmentActive: string;
+  shadow: string;
+}
 
 /** Semantic colour tokens shared across every inspector surface. */
-export interface Theme {
+export interface Theme extends Partial<PanelTokens> {
   scheme: 'light' | 'dark';
   bg: string;
   surface: string;
@@ -55,7 +86,112 @@ export const lightTheme: Theme = {
   badSoft: 'rgba(220, 38, 38, 0.10)',
 };
 
+export type ResolvedTheme = Required<Theme>;
+
+const LIGHT_PANEL: PanelTokens = {
+  groupedBg: '#F2F2F7',
+  listBg: '#FFFFFF',
+  card: '#FFFFFF',
+  cardOnList: '#F2F2F7',
+  label: '#1D1D1F',
+  secondary: '#636366',
+  separator: '#E5E5EA',
+  statDivider: '#E0E0E5',
+  link: '#0066CC',
+  primary: '#0071E3',
+  primaryText: '#FFFFFF',
+  goodText: '#1F7D36',
+  warnText: '#B25000',
+  warnDot: '#E08600',
+  badText: '#D70015',
+  neutralDot: '#C7C7CC',
+  chevron: '#AEAEB2',
+  field: '#EEEEF0',
+  fieldGrouped: '#E3E3E8',
+  iconTile: '#F2F2F7',
+  switchOn: '#34C759',
+  segmentActive: '#FFFFFF',
+  shadow: '#000000',
+};
+
+const DARK_PANEL: PanelTokens = {
+  groupedBg: '#000000',
+  listBg: '#000000',
+  card: '#1C1C1E',
+  cardOnList: '#1C1C1E',
+  label: '#FFFFFF',
+  secondary: '#AEAEB2',
+  separator: '#38383A',
+  statDivider: '#38383A',
+  link: '#4DA3FF',
+  primary: '#0071E3',
+  primaryText: '#FFFFFF',
+  goodText: '#30D158',
+  warnText: '#FFB340',
+  warnDot: '#FFB340',
+  badText: '#FF6961',
+  neutralDot: '#5A5A5F',
+  chevron: '#5A5A5F',
+  field: '#1C1C1E',
+  fieldGrouped: '#1C1C1E',
+  iconTile: '#2C2C2E',
+  switchOn: '#30D158',
+  segmentActive: '#636366',
+  shadow: '#000000',
+};
+
+// A theme of the old shape, including a spread copy of a built-in one, keeps
+// its own colours.
+const derived = (t: Theme): PanelTokens => ({
+  groupedBg: t.bg,
+  listBg: t.bg,
+  card: t.surface,
+  cardOnList: t.surface,
+  label: t.text,
+  secondary: t.muted,
+  separator: t.divider,
+  statDivider: t.divider,
+  link: t.accent,
+  primary: t.accent,
+  primaryText: t.accentText,
+  goodText: t.good,
+  warnText: t.warn,
+  warnDot: t.warn,
+  badText: t.bad,
+  neutralDot: t.faint,
+  chevron: t.faint,
+  field: t.surface,
+  fieldGrouped: t.surface,
+  iconTile: t.surface,
+  switchOn: t.good,
+  segmentActive: t.accentSoft,
+  shadow: '#000000',
+});
+
+const resolved = new WeakMap<Theme, ResolvedTheme>();
+
+/** @internal Every token filled in; cached per theme object. */
+export function resolveTheme(theme: Theme): ResolvedTheme {
+  let full = resolved.get(theme);
+  if (!full) {
+    const base =
+      theme === lightTheme
+        ? LIGHT_PANEL
+        : theme === darkTheme
+          ? DARK_PANEL
+          : derived(theme);
+    full = { ...base, ...theme } as ResolvedTheme;
+    resolved.set(theme, full);
+  }
+  return full;
+}
+
 const ThemeContext = createContext<Theme | null>(null);
+
+/** @internal Whether the host forces a theme (the panel then offers none). */
+export function useHasThemeOverride(): boolean {
+  return useContext(ThemeContext) !== null;
+}
 
 /** Force a theme on the subtree, overriding the system colour scheme. */
 export const ThemeProvider = ThemeContext.Provider;
@@ -63,10 +199,12 @@ export const ThemeProvider = ThemeContext.Provider;
 /** Resolve the active theme: explicit override, else the system scheme. */
 export function useTheme(): Theme {
   const override = useContext(ThemeContext);
-  const scheme = useColorScheme();
+  const system = useColorScheme();
+  const appearance = useAppearance();
   if (override) {
     return override;
   }
+  const scheme = appearance === 'system' ? system : appearance;
   return scheme === 'light' ? lightTheme : darkTheme;
 }
 

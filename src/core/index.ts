@@ -8,6 +8,9 @@ import type {
   NetworkCaptureOptions,
   NetworkLogEntry,
   PerformanceSample,
+  PersistenceAdapter,
+  PushInput,
+  PushLogEntry,
   TimelineCorrelation,
   TimelineEvent,
 } from './types';
@@ -18,17 +21,36 @@ import { StartupTracker } from '../modules/startup';
 import { Timeline, type NetworkEventInput } from '../modules/timeline';
 import { NetworkLogger } from '../modules/network';
 import {
+  annotate,
+  endpointOf,
+  operationLabel,
+  scanOperation,
+} from '../modules/network/graphql';
+import {
   DEFAULT_MAX_BODY_BYTES,
   redactHeaders,
   redactRecord,
   redactUrl,
+  redactUrlLike,
   sanitizeBody,
 } from '../modules/network/redact';
 import { ActionLogger } from '../modules/actions';
 import { ErrorTracker } from '../modules/errors';
+import { ConsoleLogger } from '../modules/console';
+import { PushLogger } from '../modules/push';
+import {
+  SocketLogger,
+  type SocketEnvironment,
+  type SocketLifecycle,
+} from '../modules/websocket';
 import {
   SessionPersistence,
+  toPersistedSession,
+  type ParsedSession,
   type PersistedSession,
+  type PersistReason,
+  type PreviousSessionStatus,
+  type SessionInput,
 } from '../modules/persistence';
 import {
   asyncStorageAdapter,
@@ -36,10 +58,12 @@ import {
   type StorageInspectorAdapter,
 } from '../modules/storage';
 import { ScreenMonitor } from '../modules/screens';
+import { ProblemReporter, describeProblemCauses } from '../modules/problems';
 import { InteractionTracker } from '../modules/interactions';
 import { uid } from './uid';
 
 export * from './types';
+export { NETWORK_ENTRY_ID_KEY } from './eventData';
 export type { InspectorState } from './store';
 
 /** FPS at/below which a drop is recorded on the timeline. */
@@ -48,6 +72,29 @@ const FPS_DROP_THRESHOLD = 45;
 const FPS_HEALTHY = 50;
 /** Memory jump (MB) that lands on the timeline. */
 const MEMORY_JUMP_MB = 50;
+
+const PUSH_LABELS: Record<PushLogEntry['event'], string> = {
+  received: 'Push received',
+  opened: 'Push opened',
+  dismissed: 'Push dismissed',
+};
+
+/** Header names and values are case-insensitive; a 101 answers only an upgrade. */
+function isUpgrade({
+  status,
+  requestHeaders,
+  upgrade,
+}: NativeNetworkEvent): boolean {
+  return (
+    upgrade === true ||
+    status === 101 ||
+    Object.entries(requestHeaders ?? {}).some(
+      ([name, value]) =>
+        name.toLowerCase() === 'upgrade' &&
+        String(value).toLowerCase() === 'websocket',
+    )
+  );
+}
 
 /** Detect an FPS drop on either the JS or UI thread between two samples. */
 function detectFpsDrop(
@@ -91,7 +138,10 @@ export interface NativeMetricsProvider {
 
 /** Config with all module flags resolved; adapters are held separately. */
 type ResolvedConfig = Required<
-  Omit<AppInspectorConfig, 'storage' | 'clipboard' | 'storages' | 'network'>
+  Omit<
+    AppInspectorConfig,
+    'storage' | 'clipboard' | 'storages' | 'network' | 'onProblem'
+  >
 > & { network: Required<NetworkCaptureOptions> };
 
 const DEFAULT_CONFIG: ResolvedConfig = {
@@ -105,6 +155,7 @@ const DEFAULT_CONFIG: ResolvedConfig = {
     errors: true,
     slowScreens: true,
     taps: true,
+    logs: true,
   },
   network: {
     captureBodies: true,
@@ -123,15 +174,34 @@ const DEFAULT_CONFIG: ResolvedConfig = {
 class AppInspectorController {
   private config: ResolvedConfig = DEFAULT_CONFIG;
   private persistence: SessionPersistence | null = null;
+  private persistenceAdapter: PersistenceAdapter | null = null;
+  private readonly previousListeners = new Set<() => void>();
+  private previousPublic: {
+    parsed: ParsedSession;
+    value: PersistedSession;
+  } | null = null;
   private storages: StorageInspectorAdapter[] = [];
   private clipboard: ClipboardAdapter | null = null;
   private clipboardFallback: ClipboardAdapter | null = null;
-  private previousSession: PersistedSession | null = null;
   private running = false;
   private readonly store = new InspectorStore(DEFAULT_CONFIG.maxEntries);
   private perf: PerformanceMonitor | null = null;
   private readonly timeline = new Timeline({
-    onChange: (events) => this.store.setTimeline(events),
+    onChange: (events, added) => {
+      this.store.setTimeline(events);
+      // `added`, not the last event: a removal can leave an old error last.
+      if (added?.severity === 'error') {
+        this.persistence?.noteProblem();
+      }
+      if (added && this.running) {
+        this.problems.observe(added);
+      }
+    },
+  });
+  private readonly problems = new ProblemReporter({
+    describeCause: (event) => this.describeProblemCause(event),
+    onHandlerError: (kind) =>
+      this.timeline.trackError('onProblem handler threw', 'warn', { kind }),
   });
   private readonly screenMonitor = new ScreenMonitor({
     onChange: (reports) => this.store.setScreens(reports),
@@ -181,10 +251,43 @@ class AppInspectorController {
       // Persist before a fatal error takes the process down, so the session is
       // inspectable after relaunch.
       if (entry.fatal) {
-        void this.persist();
+        this.consoleLogger.flush();
+        this.socketLogger.flush();
+        void this.save('fatal');
       }
     },
   });
+  private readonly consoleLogger = new ConsoleLogger({
+    onEntries: (entries) => this.store.pushLogs(entries),
+    getScreen: () => this.timeline.getCurrentScreen(),
+    getCapacity: () => this.config.maxEntries,
+  });
+  private lastAppState: string | null = null;
+  private readonly pushLogger = new PushLogger({
+    onEntry: (entry) => {
+      this.store.pushNotification(entry);
+      // Label only: nothing from the notification reaches the timeline.
+      this.timeline.trackLifecycle(PUSH_LABELS[entry.event]);
+      // The save made on leaving the foreground is past, and the checkpoint
+      // timer may not run again before the process is killed.
+      if (this.lastAppState !== null && this.lastAppState !== 'active') {
+        void this.save('background');
+      }
+    },
+    getScreen: () => this.timeline.getCurrentScreen(),
+    // Only `active` is certain: `inactive` or no change yet stays unset.
+    getAppState: () =>
+      this.lastAppState === 'active' ? 'foreground' : undefined,
+  });
+  private readonly socketLogger = new SocketLogger({
+    onEntries: (sockets) => this.store.setSockets(sockets),
+    onLifecycle: (kind, url) => this.recordSocketLifecycle(kind, url),
+  });
+  private socketEnvironment: SocketEnvironment | null = null;
+  private socketCaptureFailed = false;
+  private readonly appStateListeners = new Set<(state: string) => void>();
+  private unsubscribeLogsFlush: (() => void) | null = null;
+  private unsubscribeSocketsFlush: (() => void) | null = null;
 
   /** Register the native metrics bridge (called from the package entry point). */
   setNativeMetricsProvider(provider: NativeMetricsProvider | null): void {
@@ -199,13 +302,18 @@ class AppInspectorController {
     this.deviceInfoProvider = provider;
   }
 
+  /** @internal Where `WebSocket` comes from (wired by the package entry point). */
+  setSocketEnvironment(environment: SocketEnvironment | null): void {
+    this.socketEnvironment = environment;
+  }
+
   /**
    * Merge user options over the defaults. Call once, early in app startup.
    * Changing module flags after `start()` only takes effect on the next
    * `start()`.
    */
   configure(config: AppInspectorConfig = {}): void {
-    const { storage, clipboard, storages, ...rest } = config;
+    const { storage, clipboard, storages, onProblem, ...rest } = config;
     this.config = {
       ...DEFAULT_CONFIG,
       ...rest,
@@ -213,12 +321,72 @@ class AppInspectorController {
       network: { ...DEFAULT_CONFIG.network, ...config.network },
     };
     this.store.setMaxEntries(this.config.maxEntries);
-    this.persistence = storage ? new SessionPersistence(storage) : null;
+    this.setPersistence(storage ?? null);
     this.storages =
       storages ??
       (isAsyncStorageLike(storage) ? [asyncStorageAdapter(storage)] : []);
     this.clipboard = clipboard ?? null;
-    this.previousSession = null;
+    this.problems.setHandler(onProblem ?? null);
+  }
+
+  /** Render, navigation and memory events just before a problem. */
+  private describeProblemCause(event: TimelineEvent): string | undefined {
+    return describeProblemCauses(this.timeline.correlate(event)?.causes ?? []);
+  }
+
+  /**
+   * Keep the same instance for the same adapter object, so a second
+   * `configure()` does not forget the previous session it already loaded.
+   */
+  private setPersistence(adapter: PersistenceAdapter | null): void {
+    if (adapter === this.persistenceAdapter) {
+      return;
+    }
+    this.persistence?.dispose();
+    this.previousPublic = null;
+    this.persistenceAdapter = adapter;
+    this.persistence = adapter
+      ? new SessionPersistence(adapter, {
+          getSessionId: () => this.timeline.getSessionId(),
+          read: () => this.readSession(),
+          onStatusChange: () => this.emitPreviousStatus(),
+        })
+      : null;
+    if (this.running) {
+      // start() has already run and will not run again: without this the new
+      // adapter would be written to before its stored session was ever read.
+      void this.persistence?.load();
+      this.persistence?.startCheckpoints();
+    }
+    this.emitPreviousStatus();
+  }
+
+  private emitPreviousStatus(): void {
+    for (const listener of this.previousListeners) {
+      listener();
+    }
+  }
+
+  private readSession(): SessionInput {
+    const state = this.store.getState();
+    const { modules } = this.config;
+    return {
+      session: this.timeline.getSessionId(),
+      startedAt: this.timeline.getStartedAt(),
+      events: state.timeline,
+      performance: modules.performance ? state.performance : undefined,
+      network: modules.network ? state.network : undefined,
+      sockets: modules.network ? state.sockets : undefined,
+      logs: modules.logs ? state.logs : undefined,
+      pushes: state.pushes,
+      screens: modules.slowScreens ? state.screens : undefined,
+      startup: state.startup,
+      device: state.device,
+    };
+  }
+
+  private save(reason: PersistReason): Promise<void> {
+    return this.persistence?.save(reason) ?? Promise.resolve();
   }
 
   getStorages(): StorageInspectorAdapter[] {
@@ -257,15 +425,8 @@ class AppInspectorController {
     this.running = true;
     this.lastSample = null;
 
-    const persistence = this.persistence;
-    if (persistence) {
-      void persistence.loadPrevious().then((session) => {
-        // A configure() while loading swapped the adapter; this result is stale.
-        if (this.persistence === persistence) {
-          this.previousSession = session;
-        }
-      });
-    }
+    void this.persistence?.load();
+    this.persistence?.startCheckpoints();
 
     if (this.config.modules.deviceInfo && this.deviceInfoProvider) {
       this.store.setDevice(this.deviceInfoProvider());
@@ -280,7 +441,10 @@ class AppInspectorController {
             this.recordNetwork({
               id: uid('net'),
               method: event.method,
-              url: redactUrl(event.url),
+              // A WebSocket handshake carries its token as a socket URL does.
+              url: isUpgrade(event)
+                ? redactUrlLike(event.url)
+                : redactUrl(event.url),
               status: event.status > 0 ? event.status : undefined,
               startedAt: event.startedAt,
               durationMs: event.durationMs,
@@ -298,8 +462,16 @@ class AppInspectorController {
       } else {
         this.networkLogger = new NetworkLogger({
           onEntry: (entry) => this.recordNetwork(entry),
-          onLateBody: (id, responseBody) =>
-            this.store.patchNetwork(id, { responseBody }),
+          onLateBody: (id, responseBody) => {
+            const known = this.store
+              .getState()
+              .network.find((entry) => entry.id === id);
+            const graphql = annotate(known?.graphql, responseBody);
+            this.store.patchNetwork(
+              id,
+              graphql ? { responseBody, graphql } : { responseBody },
+            );
+          },
           captureBodies: this.config.network.captureBodies,
           maxBodyBytes: this.config.network.maxBodyBytes,
           captureHeaders: this.config.network.captureHeaders,
@@ -308,8 +480,21 @@ class AppInspectorController {
       }
     }
 
+    if (this.config.modules.network) {
+      this.startSocketCapture();
+    }
+
     if (this.config.modules.errors) {
       this.errorTracker.start();
+    }
+
+    if (this.config.modules.logs) {
+      this.consoleLogger.start();
+      this.unsubscribeLogsFlush = this.subscribeAppState((state) => {
+        if (state !== 'active') {
+          this.consoleLogger.flush();
+        }
+      });
     }
 
     if (this.config.modules.performance) {
@@ -340,9 +525,35 @@ class AppInspectorController {
     }
   }
 
+  private startSocketCapture(): void {
+    if (!this.socketEnvironment) {
+      return;
+    }
+    this.socketCaptureFailed = !this.socketLogger.start(
+      this.socketEnvironment,
+      this.config.network.captureBodies,
+    );
+    this.unsubscribeSocketsFlush = this.subscribeAppState((state) => {
+      if (state !== 'active') {
+        this.socketLogger.flush();
+      }
+    });
+  }
+
+  private recordSocketLifecycle(kind: SocketLifecycle, url: string): void {
+    this.timeline.add({
+      type: 'network',
+      label: `WS:${kind} ${url}`,
+      severity: kind === 'error' ? 'error' : 'info',
+      data: { url },
+    });
+  }
+
   /** Store a sample and raise timeline events for FPS drops / memory jumps. */
   private handlePerfSample(sample: PerformanceSample): void {
-    this.store.pushPerformance(sample);
+    const screen = this.timeline.getCurrentScreen();
+    const stamped = screen === undefined ? sample : { ...sample, screen };
+    this.store.pushPerformance(stamped);
 
     if (this.config.modules.slowScreens) {
       this.screenMonitor.recordSample({
@@ -372,7 +583,7 @@ class AppInspectorController {
         this.timeline.trackMemory(prev.usedMemoryMb, sample.usedMemoryMb);
       }
     }
-    this.lastSample = sample;
+    this.lastSample = stamped;
   }
 
   private handleFreeze(stallMs: number): void {
@@ -388,7 +599,44 @@ class AppInspectorController {
    * this via AppState.
    */
   notifyAppActive(): void {
-    this.perf?.resetFrameGap();
+    this.perf?.resume();
+  }
+
+  /**
+   * @internal `InspectorRoot` follows its `onProblem` prop with this, so a
+   * handler that appears or disappears after mount needs no capture restart.
+   */
+  setProblemHandler(handler: AppInspectorConfig['onProblem'] | null): void {
+    this.problems.setHandler(handler ?? null);
+  }
+
+  /** @internal Forwarded by `InspectorRoot` for every AppState change. */
+  notifyAppState(state: string): void {
+    this.lastAppState = state;
+    for (const listener of [...this.appStateListeners]) {
+      try {
+        listener(state);
+      } catch {
+        // One module failing must not skip the others or the save below.
+      }
+    }
+    if (state === 'active') {
+      this.notifyAppActive();
+    } else {
+      this.perf?.pause();
+      void this.save('background');
+    }
+  }
+
+  /**
+   * @internal Runs on every AppState change, before the session is saved, so
+   * a module can hand over what it still holds in memory.
+   */
+  subscribeAppState(listener: (state: string) => void): () => void {
+    this.appStateListeners.add(listener);
+    return () => {
+      this.appStateListeners.delete(listener);
+    };
   }
 
   /** Stop all capture modules. Retains captured data (use {@link clear}). */
@@ -400,20 +648,57 @@ class AppInspectorController {
     this.networkLogger?.stop();
     this.networkLogger = null;
     this.errorTracker.stop();
-    void this.persist();
+    this.problems.reset();
+    this.unsubscribeLogsFlush?.();
+    this.unsubscribeLogsFlush = null;
+    this.consoleLogger.stop();
+    this.unsubscribeSocketsFlush?.();
+    this.unsubscribeSocketsFlush = null;
+    this.socketLogger.stop();
+    this.socketCaptureFailed = false;
+    void this.save('stop');
+    this.persistence?.stopCheckpoints();
+    this.lastAppState = null;
     this.running = false;
   }
 
-  /** The session persisted before the last crash/relaunch, if any. */
+  /**
+   * The session saved by the previous run, if any. It is present after most
+   * launches, not only after a crash: check `reason`.
+   */
   getPreviousSession(): PersistedSession | null {
-    return this.previousSession;
+    const parsed = this.getPreviousParsedSession();
+    if (!parsed) {
+      this.previousPublic = null;
+      return null;
+    }
+    if (this.previousPublic?.parsed !== parsed) {
+      this.previousPublic = { parsed, value: toPersistedSession(parsed) };
+    }
+    return this.previousPublic.value;
+  }
+
+  /** @internal */
+  getPreviousSessionStatus(): PreviousSessionStatus {
+    return this.persistence?.getStatus() ?? 'off';
+  }
+
+  /** @internal The validated previous session, with its slices as saved. */
+  getPreviousParsedSession(): ParsedSession | null {
+    return this.persistence?.getPrevious() ?? null;
+  }
+
+  /** @internal Fires on every change of the previous-session status. */
+  subscribePreviousSession(listener: () => void): () => void {
+    this.previousListeners.add(listener);
+    return () => {
+      this.previousListeners.delete(listener);
+    };
   }
 
   /** Save the current session now (best-effort; no-op without `storage`). */
-  async persist(): Promise<void> {
-    if (this.persistence) {
-      await this.persistence.save(this.timeline.export());
-    }
+  persist(): Promise<void> {
+    return this.save('manual');
   }
 
   isRunning(): boolean {
@@ -496,27 +781,58 @@ class AppInspectorController {
 
   /** Record a completed network request (manual; auto-capture also uses this). */
   trackNetwork(input: NetworkEventInput): void {
+    const durationMs = Number.isFinite(input.durationMs)
+      ? Math.max(0, input.durationMs)
+      : 0;
     this.recordNetwork({
       id: uid('net'),
       method: input.method,
       url: redactUrl(input.url),
       status: input.status,
-      startedAt: Date.now() - input.durationMs,
-      durationMs: input.durationMs,
+      startedAt: Date.now() - durationMs,
+      durationMs,
     });
   }
 
+  /**
+   * Record a notification the app received, opened or dismissed. Ignored
+   * while the inspector is not running; never throws.
+   */
+  trackPush(input: PushInput): void {
+    // First, so that a stopped inspector reads nothing from `input`.
+    if (!this.running) {
+      return;
+    }
+    this.pushLogger.record(input);
+  }
+
   /** Push a network entry into both the store buffer and the timeline. */
-  private recordNetwork(entry: NetworkLogEntry): void {
+  private recordNetwork(captured: NetworkLogEntry): void {
+    // A GET carries its operation in the URL, which is captured either way.
+    const graphql =
+      this.config.network.captureBodies ||
+      captured.method.toUpperCase() === 'GET'
+        ? annotate(scanOperation(captured), captured.responseBody)
+        : undefined;
+    const entry = graphql ? { ...captured, graphql } : captured;
     this.store.pushNetwork(entry);
-    this.timeline.trackNetwork({
-      method: entry.method,
-      url: entry.url,
-      status: entry.status,
-      durationMs: entry.durationMs ?? 0,
-    });
+    // The query string of a GraphQL GET is the operation and its variables.
+    const url = graphql ? endpointOf(entry.url) : entry.url;
+    this.timeline.trackNetwork(
+      {
+        method: entry.method,
+        url,
+        status: entry.status,
+        durationMs: entry.durationMs ?? 0,
+      },
+      graphql && {
+        label: operationLabel(graphql),
+        failed: (graphql.errors ?? 0) > 0,
+      },
+      entry.id,
+    );
     if (this.config.modules.slowScreens) {
-      this.screenMonitor.recordNetwork(entry.url, entry.durationMs ?? 0);
+      this.screenMonitor.recordNetwork(url, entry.durationMs ?? 0);
     }
   }
 
@@ -561,16 +877,72 @@ class AppInspectorController {
       startup: { ...state.startup, marks: [...state.startup.marks] },
       timeline: [...state.timeline],
       screens: [...state.screens],
+      logs: [...(state.logs ?? [])],
+      pushes: [...(state.pushes ?? [])],
+      sockets: [...(state.sockets ?? [])],
       exportedAt: Date.now(),
     };
+  }
+
+  /** @internal Empties the Logs tab only. */
+  clearLogs(): void {
+    this.consoleLogger.clear();
+    this.store.clearLogs();
+  }
+
+  /** @internal Whether console calls are being recorded right now. */
+  capturesLogs(): boolean {
+    return this.running && this.config.modules.logs === true;
+  }
+
+  /** @internal Empties the socket list only. */
+  clearSockets(): void {
+    this.socketLogger.clear();
+    this.store.clearSockets();
+  }
+
+  /**
+   * @internal Empties the timeline; taps are timeline events, so they go too.
+   * The session clock keeps running.
+   */
+  clearTimeline(): void {
+    this.timeline.removeEvents();
+  }
+
+  /** @internal Empties the request list only. */
+  clearNetwork(): void {
+    this.store.clearNetwork();
+  }
+
+  /** @internal Empties the measured taps, on the timeline as well. */
+  clearInteractions(): void {
+    this.interactionTracker.clear();
+    this.timeline.removeEvents('interaction');
+  }
+
+  /** @internal Whether `WebSocket` capture was wanted and could not be installed. */
+  socketCaptureUnavailable(): boolean {
+    return this.socketCaptureFailed;
   }
 
   /** Clear all captured buffers. */
   clear(): void {
     this.timeline.clear();
+    this.problems.reset();
     this.screenMonitor.clear();
     this.interactionTracker.clear();
+    this.consoleLogger.clear();
+    this.socketLogger.clear();
     this.store.clear();
+    if (
+      this.running &&
+      this.config.modules.deviceInfo &&
+      this.deviceInfoProvider
+    ) {
+      this.store.setDevice(this.deviceInfoProvider());
+    }
+    this.previousPublic = null;
+    void this.persistence?.remove();
   }
 }
 

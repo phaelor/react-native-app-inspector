@@ -1,174 +1,80 @@
-import { useCallback, useEffect, useState } from 'react';
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useState,
+  useRef,
+} from 'react';
 import type { ReactElement } from 'react';
 import {
   Alert,
   FlatList,
+  Pressable,
   ScrollView,
   Text,
-  TextInput,
-  TouchableOpacity,
   View,
+  type ListRenderItem,
 } from 'react-native';
+import { plural } from '../../core/plural';
 import { AppInspector } from '../../core';
-import type { StorageInspectorAdapter } from '../../core/types';
 import {
   formatSize,
-  formatStorageValue,
   listEntries,
   type StorageEntrySummary,
 } from '../../modules/storage';
-import { Row } from './Row';
-import { CopyButton } from './CopyButton';
-import { usePanelStyles } from './styles';
+import { confirmDestructive } from './confirmDestructive';
+import { EmptyState } from './EmptyState';
+import { HeaderActionContext } from './headerContext';
+import { LargeTitle } from './LargeTitle';
+import { useListHead } from './sectionParts';
+import { SearchField } from './SearchField';
+import { SegmentSwitch } from './SegmentSwitch';
+import { Separator } from './Separator';
+import { StorageDetail } from './StorageDetail';
+import { StorageRow } from './StorageRow';
+import { themed } from './themed';
 import { useSelection, type SelectionProps } from './useSelection';
 
-function confirmDestructive(
-  title: string,
-  message: string,
-  actionLabel: string,
-  onConfirm: () => void,
-): void {
-  Alert.alert(title, message, [
-    { text: 'Cancel', style: 'cancel' },
-    { text: actionLabel, style: 'destructive', onPress: onConfirm },
-  ]);
-}
+// A segmented control gets unreadable beyond this.
+const MAX_SEGMENTS = 3;
 
-function StorageDetail({
-  adapter,
-  entry,
-  onBack,
-  onChanged,
-}: {
-  adapter: StorageInspectorAdapter;
-  entry: StorageEntrySummary;
-  onBack: () => void;
-  onChanged: () => void;
-}): ReactElement {
-  const { styles } = usePanelStyles();
-  const [value, setValue] = useState<string | null>(null);
-  const [loaded, setLoaded] = useState(false);
-  const [draft, setDraft] = useState<string | null>(null);
+const useStyles = themed((t) => ({
+  fill: { flex: 1 },
+  head: { paddingHorizontal: 16 },
+  content: { paddingHorizontal: 16, paddingBottom: 16 },
+  detail: { paddingHorizontal: 16, paddingBottom: 24 },
+  titleRow: {
+    flexDirection: 'row' as const,
+    alignItems: 'flex-end' as const,
+    gap: 12,
+  },
+  clear: {
+    minHeight: 44,
+    minWidth: 44,
+    justifyContent: 'center' as const,
+    alignItems: 'flex-end' as const,
+  },
+  clearText: { color: t.link, fontSize: 17 },
+  chips: {
+    flexDirection: 'row' as const,
+    flexWrap: 'wrap' as const,
+    gap: 8,
+    marginTop: 6,
+  },
+  chip: {
+    minHeight: 44,
+    justifyContent: 'center' as const,
+    paddingHorizontal: 14,
+    borderRadius: 10,
+    backgroundColor: t.field,
+  },
+  chipActive: { backgroundColor: t.primary },
+  chipText: { color: t.label, fontSize: 13 },
+  chipTextActive: { color: t.primaryText, fontWeight: '600' as const },
+}));
 
-  useEffect(() => {
-    let alive = true;
-    void adapter
-      .get(entry.key)
-      .catch(() => null)
-      .then((raw) => {
-        if (alive) {
-          setValue(raw);
-          setLoaded(true);
-        }
-      });
-    return () => {
-      alive = false;
-    };
-  }, [adapter, entry.key]);
-
-  const save = (): void => {
-    if (draft === null) {
-      return;
-    }
-    void adapter
-      .set(entry.key, draft)
-      .catch(() => undefined)
-      .then(() => {
-        setValue(draft);
-        setDraft(null);
-        onChanged();
-      });
-  };
-
-  const removeKey = (): void => {
-    confirmDestructive('Delete key?', entry.key, 'Delete', () => {
-      void adapter
-        .remove(entry.key)
-        .catch(() => undefined)
-        .then(() => {
-          onChanged();
-          onBack();
-        });
-    });
-  };
-
-  return (
-    <View>
-      <TouchableOpacity
-        accessibilityRole="button"
-        onPress={onBack}
-        style={styles.back}
-      >
-        <Text style={styles.backText}>‹ Back to storage</Text>
-      </TouchableOpacity>
-      <Row label="key" value={entry.key} />
-      <Row label="size" value={formatSize(value?.length ?? 0)} />
-
-      <Text style={styles.sectionTitle}>Value</Text>
-      {draft !== null ? (
-        <>
-          <TextInput
-            style={styles.valueEditor}
-            value={draft}
-            onChangeText={setDraft}
-            multiline
-            autoFocus
-            autoCapitalize="none"
-            autoCorrect={false}
-            accessibilityLabel="Storage value editor"
-          />
-          <View style={styles.actionsRow}>
-            <TouchableOpacity
-              accessibilityRole="button"
-              onPress={save}
-              style={styles.primaryBtn}
-            >
-              <Text style={styles.primaryBtnText}>Save</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              accessibilityRole="button"
-              onPress={() => setDraft(null)}
-              style={styles.neutralBtn}
-            >
-              <Text style={styles.neutralBtnText}>Cancel</Text>
-            </TouchableOpacity>
-          </View>
-        </>
-      ) : (
-        <>
-          <View style={styles.codeBlock}>
-            <Text style={styles.codeText} selectable>
-              {!loaded
-                ? 'Loading…'
-                : value === null
-                  ? '(missing)'
-                  : formatStorageValue(value)}
-            </Text>
-          </View>
-          <View style={styles.actionsRow}>
-            {value !== null ? (
-              <CopyButton label="Copy value" getText={() => value} />
-            ) : null}
-            <TouchableOpacity
-              accessibilityRole="button"
-              onPress={() => setDraft(value ?? '')}
-              style={styles.neutralBtn}
-            >
-              <Text style={styles.neutralBtnText}>Edit</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              accessibilityRole="button"
-              onPress={removeKey}
-              style={styles.dangerBtn}
-            >
-              <Text style={styles.dangerBtnText}>Delete</Text>
-            </TouchableOpacity>
-          </View>
-        </>
-      )}
-    </View>
-  );
-}
+const keyOf = (entry: StorageEntrySummary): string => entry.key;
 
 /**
  * Browses the configured key/value stores: keys with sizes and previews, a
@@ -177,11 +83,27 @@ function StorageDetail({
  */
 export function StorageTab({
   search = '',
+  onSearchChange,
+  storeIndex,
+  onStoreIndexChange,
+  reloadKey,
   ...selection
-}: { search?: string } & SelectionProps): ReactElement {
-  const { styles, theme } = usePanelStyles();
+}: {
+  search?: string;
+  /** For a section that draws its own search field. */
+  onSearchChange?: (text: string) => void;
+  /** Which store is shown, when the owner keeps it. */
+  storeIndex?: number;
+  onStoreIndexChange?: (index: number) => void;
+  /** A change reads the keys again. */
+  reloadKey?: number;
+} & SelectionProps): ReactElement {
+  const { styles } = useStyles();
+  const placeHead = useListHead();
   const storages = AppInspector.getStorages();
-  const [index, setIndex] = useState(0);
+  const [ownIndex, setOwnIndex] = useState(0);
+  const index = storeIndex ?? ownIndex;
+  const setIndex = onStoreIndexChange ?? setOwnIndex;
   const [entries, setEntries] = useState<StorageEntrySummary[] | null>(null);
   // While a reload is in flight the key may still exist, so don't reset it.
   const [selectedKey, setSelectedKey] = useSelection(
@@ -190,18 +112,33 @@ export function StorageTab({
   );
   const adapter = storages[Math.min(index, storages.length - 1)];
 
+  // Only another store drops the selection: a detail mounts with one set.
+  const shownAdapter = useRef(adapter);
+
   const reload = useCallback((): void => {
     if (!adapter) {
       return;
     }
-    void listEntries(adapter).then(setEntries);
+    void listEntries(adapter).then((list) => {
+      // A slower read of another store must not replace this one.
+      if (shownAdapter.current === adapter) {
+        setEntries(list);
+      }
+    });
   }, [adapter]);
 
   useEffect(() => {
-    setEntries(null);
-    setSelectedKey(null);
+    if (shownAdapter.current !== adapter) {
+      shownAdapter.current = adapter;
+      // In the shell, selecting nothing on the list closes the section.
+      if (selectedKey !== null) {
+        setSelectedKey(null);
+      }
+      // Only then: emptying the list on a plain reload would lose its scroll.
+      setEntries(null);
+    }
     reload();
-  }, [reload]);
+  }, [reload, reloadKey]);
 
   const clearAll = (): void => {
     if (!adapter?.clear || !entries) {
@@ -213,36 +150,65 @@ export function StorageTab({
       'Clear all',
       () => {
         void adapter.clear!()
-          .catch(() => undefined)
+          .catch(() => Alert.alert('Could not clear', adapter.name))
           .then(reload);
       },
     );
   };
 
+  const setHeaderAction = useContext(HeaderActionContext);
+  const clearable =
+    selectedKey === null &&
+    adapter?.clear !== undefined &&
+    entries !== null &&
+    entries.length > 0;
+  const latestClearAll = useRef(clearAll);
+  latestClearAll.current = clearAll;
+  useLayoutEffect(() => {
+    if (!setHeaderAction || !clearable) {
+      return undefined;
+    }
+    setHeaderAction({
+      label: 'Clear all',
+      testID: 'inspector-storage-clear',
+      onPress: () => latestClearAll.current(),
+    });
+    return () => setHeaderAction(null);
+  }, [setHeaderAction, clearable]);
+
+  const renderItem = useCallback<ListRenderItem<StorageEntrySummary>>(
+    ({ item }) => (
+      <StorageRow
+        name={item.key}
+        preview={item.preview}
+        size={item.size}
+        onSelect={setSelectedKey}
+      />
+    ),
+    [setSelectedKey],
+  );
+
+  // The shell draws the title and search for this one.
   if (!adapter) {
     return (
-      <View style={[styles.body, styles.bodyFill]}>
-        <Text style={styles.empty}>
-          No storage connected. Pass your store to InspectorRoot, e.g. storages=
-          {'{[asyncStorageAdapter(AsyncStorage)]}'} — or just storage=
-          {'{AsyncStorage}'}.
-        </Text>
+      <View style={styles.fill}>
+        <EmptyState message="No storage connected. Pass your store to InspectorRoot, e.g. storages={[asyncStorageAdapter(AsyncStorage)]} — or just storage={AsyncStorage}." />
       </View>
     );
   }
 
-  const selected = entries?.find((entry) => entry.key === selectedKey);
-  if (selected) {
+  if (selectedKey !== null) {
     return (
       <ScrollView
-        style={[styles.body, styles.bodyFill]}
-        contentContainerStyle={styles.bodyInner}
+        style={styles.fill}
+        contentContainerStyle={styles.detail}
         keyboardShouldPersistTaps="handled"
       >
         <StorageDetail
+          key={selectedKey}
           adapter={adapter}
-          entry={selected}
-          onBack={() => setSelectedKey(null)}
+          name={selectedKey}
+          onDeleted={() => setSelectedKey(null)}
           onChanged={reload}
         />
       </ScrollView>
@@ -255,91 +221,105 @@ export function StorageTab({
       (entry) => query === '' || entry.key.toLowerCase().includes(query),
     ) ?? [];
   const totalSize = entries?.reduce((sum, entry) => sum + entry.size, 0) ?? 0;
+  const shownIndex = Math.min(index, storages.length - 1);
+
+  const head = placeHead(
+    <View style={styles.head}>
+      <View style={styles.titleRow}>
+        <View style={styles.fill}>
+          <LargeTitle
+            title="Storage"
+            subtitle={
+              entries === null
+                ? undefined
+                : [
+                    // The hub counts every store; this count is for one.
+                    `${plural(entries.length, 'key')}${storages.length > 1 ? ` in ${adapter.name}` : ''}`,
+                    formatSize(totalSize),
+                  ].join(' · ')
+            }
+          />
+        </View>
+        {clearable && !setHeaderAction ? (
+          <Pressable
+            accessibilityRole="button"
+            onPress={clearAll}
+            style={styles.clear}
+          >
+            <Text style={styles.clearText}>Clear all</Text>
+          </Pressable>
+        ) : null}
+      </View>
+      {storages.length < 2 ? null : storages.length <= MAX_SEGMENTS ? (
+        <SegmentSwitch
+          testID="inspector-storage-store"
+          segments={storages.map((store, i) => ({
+            key: String(i),
+            label: store.name,
+          }))}
+          value={String(shownIndex)}
+          onChange={(key) => setIndex(Number(key))}
+        />
+      ) : (
+        <View style={styles.chips}>
+          {storages.map((store, i) => (
+            <Pressable
+              key={i}
+              testID={`inspector-storage-store-${i}`}
+              accessibilityRole="button"
+              accessibilityState={{ selected: i === shownIndex }}
+              onPress={() => setIndex(i)}
+              style={[styles.chip, i === shownIndex && styles.chipActive]}
+            >
+              <Text
+                style={[
+                  styles.chipText,
+                  i === shownIndex && styles.chipTextActive,
+                ]}
+              >
+                {store.name}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+      )}
+      {onSearchChange ? (
+        <SearchField
+          testID="inspector-storage-search"
+          placeholder="Search keys…"
+          value={search}
+          onChangeText={onSearchChange}
+        />
+      ) : null}
+    </View>,
+  );
 
   return (
-    <FlatList
-      style={[styles.body, styles.bodyFill]}
-      contentContainerStyle={styles.bodyInner}
-      data={rows}
-      keyExtractor={(entry) => entry.key}
-      initialNumToRender={20}
-      keyboardShouldPersistTaps="handled"
-      renderItem={({ item }) => {
-        const dimmed = item.key.startsWith('@app-inspector/');
-        return (
-          <TouchableOpacity
-            accessibilityRole="button"
-            onPress={() => setSelectedKey(item.key)}
-            style={styles.storageRow}
-          >
-            <View style={styles.bodyFill}>
-              <Text
-                style={[styles.storageKey, dimmed && { color: theme.faint }]}
-                numberOfLines={1}
-              >
-                {item.key}
-              </Text>
-              {item.preview !== '' ? (
-                <Text style={styles.storagePreview} numberOfLines={1}>
-                  {item.preview}
-                </Text>
-              ) : null}
-            </View>
-            <Text style={styles.netMeta}>{formatSize(item.size)}</Text>
-          </TouchableOpacity>
-        );
-      }}
-      ListHeaderComponent={
-        <>
-          {storages.length > 1 ? (
-            <View style={styles.filterRow}>
-              {storages.map((store, i) => (
-                <TouchableOpacity
-                  key={store.name}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: i === index }}
-                  onPress={() => setIndex(i)}
-                  style={[styles.chip, i === index && styles.chipActive]}
-                >
-                  <Text
-                    style={[
-                      styles.chipText,
-                      i === index && styles.chipTextActive,
-                    ]}
-                  >
-                    {store.name}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-          ) : null}
-          {entries !== null && entries.length > 0 ? (
-            <View style={styles.sectionHeaderRow}>
-              <Text style={styles.sectionTitle}>
-                {`${entries.length} ${entries.length === 1 ? 'key' : 'keys'} · ${formatSize(totalSize)}`}
-              </Text>
-              {adapter.clear ? (
-                <TouchableOpacity
-                  accessibilityRole="button"
-                  onPress={clearAll}
-                  hitSlop={8}
-                >
-                  <Text style={styles.inlineDanger}>Clear all</Text>
-                </TouchableOpacity>
-              ) : null}
-            </View>
-          ) : null}
-        </>
-      }
-      ListEmptyComponent={
-        <Text style={styles.empty}>
-          {entries === null
-            ? 'Loading…'
-            : entries.length === 0
-              ? 'This store is empty.'
-              : 'No keys match this search.'}
-        </Text>
-      }
-    />
+    <View style={styles.fill}>
+      {head.above}
+      <FlatList
+        testID="inspector-storage-list"
+        style={styles.fill}
+        contentContainerStyle={styles.content}
+        data={rows}
+        keyExtractor={keyOf}
+        initialNumToRender={20}
+        keyboardShouldPersistTaps="handled"
+        renderItem={renderItem}
+        ItemSeparatorComponent={Separator}
+        ListHeaderComponent={head.inside}
+        ListEmptyComponent={
+          <EmptyState
+            message={
+              entries === null
+                ? 'Loading…'
+                : entries.length === 0
+                  ? 'This store is empty.'
+                  : 'No keys match this search.'
+            }
+          />
+        }
+      />
+    </View>
   );
 }

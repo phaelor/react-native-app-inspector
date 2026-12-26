@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import type { PerformanceSample } from '../core/types';
 
-/** Numeric series extracted from recent performance samples, for sparklines. */
+/** Numeric series extracted from recent performance samples, for charts. */
 export interface PerfSeries {
   jsFps: number[];
   uiFps: number[];

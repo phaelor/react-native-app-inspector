@@ -1,4 +1,6 @@
 import type { TimelineSeverity } from '../../core/types';
+import { installConsoleSink } from '../console/hook';
+import { redactValue, scrubText } from '../network/redact';
 
 /** A captured error / console event. */
 export interface ErrorEntry {
@@ -19,17 +21,28 @@ interface ErrorUtilsLike {
   setGlobalHandler?: (handler: GlobalErrorHandler) => void;
 }
 
-type ConsoleMethod = (...args: unknown[]) => void;
+/** A hostile getter, `toString` or Proxy must not break the app's own logging. */
+function describe(arg: unknown): string {
+  try {
+    if (arg instanceof Error) {
+      return arg.message;
+    }
+    return typeof arg === 'object' ? safeJson(redactValue(arg)) : String(arg);
+  } catch {
+    return '[unserializable]';
+  }
+}
+
+function describeText(value: unknown): string {
+  try {
+    return String(value);
+  } catch {
+    return '[unserializable]';
+  }
+}
 
 function stringify(args: unknown[]): string {
-  return args
-    .map((a) => {
-      if (a instanceof Error) {
-        return a.message;
-      }
-      return typeof a === 'object' ? safeJson(a) : String(a);
-    })
-    .join(' ');
+  return scrubText(args.map(describe).join(' '));
 }
 
 function safeJson(value: unknown): string {
@@ -48,8 +61,7 @@ export class ErrorTracker {
   private readonly onEntry: (entry: ErrorEntry) => void;
   private running = false;
   private previousHandler: GlobalErrorHandler | null = null;
-  private originalError: ConsoleMethod | null = null;
-  private originalWarn: ConsoleMethod | null = null;
+  private uninstallConsole: (() => void) | null = null;
 
   constructor(options: ErrorTrackerOptions) {
     this.onEntry = options.onEntry;
@@ -73,15 +85,9 @@ export class ErrorTracker {
     if (this.previousHandler && errorUtils?.setGlobalHandler) {
       errorUtils.setGlobalHandler(this.previousHandler);
     }
-    if (this.originalError) {
-      console.error = this.originalError;
-    }
-    if (this.originalWarn) {
-      console.warn = this.originalWarn;
-    }
+    this.uninstallConsole?.();
     this.previousHandler = null;
-    this.originalError = null;
-    this.originalWarn = null;
+    this.uninstallConsole = null;
     this.running = false;
   }
 
@@ -94,38 +100,33 @@ export class ErrorTracker {
     this.previousHandler = errorUtils.getGlobalHandler();
     const previous = this.previousHandler;
     errorUtils.setGlobalHandler((error: unknown, isFatal?: boolean) => {
-      const message = error instanceof Error ? error.message : String(error);
-      this.onEntry({
-        message,
-        severity: 'error',
-        source: 'uncaught',
-        fatal: isFatal,
-      });
+      try {
+        this.onEntry({
+          message: scrubText(
+            error instanceof Error ? describe(error) : describeText(error),
+          ),
+          severity: 'error',
+          source: 'uncaught',
+          fatal: isFatal,
+        });
+      } catch {
+        // Recording must never keep the app's own handler from running.
+      }
       previous?.(error, isFatal);
     });
   }
 
   private patchConsole(): void {
-    this.originalError = console.error;
-    this.originalWarn = console.warn;
-    const originalError = this.originalError;
-    const originalWarn = this.originalWarn;
-
-    console.error = (...args: unknown[]) => {
-      this.onEntry({
-        message: stringify(args),
-        severity: 'error',
-        source: 'console.error',
-      });
-      originalError.apply(console, args);
-    };
-    console.warn = (...args: unknown[]) => {
-      this.onEntry({
-        message: stringify(args),
-        severity: 'warn',
-        source: 'console.warn',
-      });
-      originalWarn.apply(console, args);
-    };
+    this.uninstallConsole = installConsoleSink(
+      ['warn', 'error'],
+      (method, args) => {
+        const isError = method === 'error';
+        this.onEntry({
+          message: stringify(args),
+          severity: isError ? 'error' : 'warn',
+          source: isError ? 'console.error' : 'console.warn',
+        });
+      },
+    );
   }
 }
