@@ -244,13 +244,13 @@ function NetworkDetail({
   );
 }
 
-function NetworkRow({
+const NetworkRow = memo(function NetworkRow({
   entry,
-  onPress,
+  onSelect,
   pendingMs,
 }: {
   entry: NetworkLogEntry;
-  onPress: () => void;
+  onSelect: (id: string) => void;
   pendingMs?: number;
 }): ReactElement {
   const { styles, theme } = usePanelStyles();
@@ -263,7 +263,7 @@ function NetworkRow({
   return (
     <TouchableOpacity
       accessibilityRole="button"
-      onPress={onPress}
+      onPress={() => onSelect(entry.id)}
       style={styles.netRow}
     >
       <View style={styles.methodChip}>
@@ -310,7 +310,7 @@ function NetworkRow({
       </Text>
     </TouchableOpacity>
   );
-}
+});
 
 const NO_PENDING: readonly NetworkLogEntry[] = [];
 
@@ -424,11 +424,13 @@ function NetworkTabBase({
       renderItem={({ item }) => (
         <NetworkRow
           entry={item}
-          onPress={() => setSelectedId(item.id)}
+          onSelect={setSelectedId}
           pendingMs={elapsed(item, t, pending)}
         />
       )}
       initialNumToRender={20}
+      windowSize={7}
+      maxToRenderPerBatch={20}
       keyboardShouldPersistTaps="handled"
       ListHeaderComponent={
         state.network.length === 0 && pending.length === 0 ? undefined : (

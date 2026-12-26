@@ -1,4 +1,4 @@
-import { memo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import {
   FlatList,
@@ -129,18 +129,18 @@ function TimelineDetail({
   );
 }
 
-function TimelineEventRow({
+const TimelineEventRow = memo(function TimelineEventRow({
   event,
-  onPress,
+  onSelect,
 }: {
   event: TimelineEvent;
-  onPress: () => void;
+  onSelect: (id: string) => void;
 }): ReactElement {
   const { styles, theme } = usePanelStyles();
   return (
     <TouchableOpacity
       accessibilityRole="button"
-      onPress={onPress}
+      onPress={() => onSelect(event.id)}
       style={styles.eventRow}
     >
       <View
@@ -162,7 +162,7 @@ function TimelineEventRow({
       ) : null}
     </TouchableOpacity>
   );
-}
+});
 
 /**
  * Unified timeline: virtualized event list with severity filter, correlation
@@ -186,12 +186,22 @@ function TimelineTabBase({
   );
 
   const query = search.trim().toLowerCase();
-  const rows = events
-    .filter((event) => filter === 'all' || event.severity === filter)
-    .filter(
-      (event) => query === '' || event.label.toLowerCase().includes(query),
-    )
-    .reverse();
+  const rows = useMemo(
+    () =>
+      events
+        .filter((event) => filter === 'all' || event.severity === filter)
+        .filter(
+          (event) => query === '' || event.label.toLowerCase().includes(query),
+        )
+        .reverse(),
+    [events, filter, query],
+  );
+  const correlation = useMemo(() => {
+    const problem = latestProblem(events);
+    return problem
+      ? correlateEvents(events, problem, DEFAULT_CORRELATION_WINDOW_MS)
+      : null;
+  }, [events]);
 
   const list = useScrollToNewest<TimelineEvent>(view, rows[0]?.id);
 
@@ -213,11 +223,6 @@ function TimelineTabBase({
     );
   }
 
-  const problem = latestProblem(events);
-  const correlation = problem
-    ? correlateEvents(events, problem, DEFAULT_CORRELATION_WINDOW_MS)
-    : null;
-
   return (
     <FlatList
       ref={list}
@@ -226,9 +231,11 @@ function TimelineTabBase({
       data={rows}
       keyExtractor={(event) => event.id}
       renderItem={({ item }) => (
-        <TimelineEventRow event={item} onPress={() => setSelectedId(item.id)} />
+        <TimelineEventRow event={item} onSelect={setSelectedId} />
       )}
       initialNumToRender={20}
+      windowSize={7}
+      maxToRenderPerBatch={20}
       keyboardShouldPersistTaps="handled"
       ListHeaderComponent={
         events.length === 0 ? undefined : (

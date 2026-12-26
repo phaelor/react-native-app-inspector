@@ -22,7 +22,11 @@ function latencyColor(
   return theme.good;
 }
 
-function InteractionRow({ event }: { event: TimelineEvent }): ReactElement {
+const InteractionRow = memo(function InteractionRow({
+  event,
+}: {
+  event: TimelineEvent;
+}): ReactElement {
   const { styles, theme } = usePanelStyles();
   return (
     <View style={styles.eventRow}>
@@ -48,7 +52,7 @@ function InteractionRow({ event }: { event: TimelineEvent }): ReactElement {
       </Text>
     </View>
   );
-}
+});
 
 /**
  * Tap-to-response latency: RAIL-scored summary plus the recent measured
@@ -88,6 +92,8 @@ function InteractionsTabBase({
       keyExtractor={(event) => event.id}
       renderItem={({ item }) => <InteractionRow event={item} />}
       initialNumToRender={20}
+      windowSize={7}
+      maxToRenderPerBatch={20}
       keyboardShouldPersistTaps="handled"
       ListHeaderComponent={
         all.length === 0 ? undefined : (

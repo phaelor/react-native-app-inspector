@@ -136,6 +136,9 @@
 - **`Bearer …` text and JWTs in a body are redacted under any key.** Bodies,
   Redux actions, `trackAction` data and error data were redacted by key name
   only, so a token under an ordinary key such as `note` was shown.
+- **The open panel uses less of the JS thread.** Every captured event
+  rendered all the mounted rows of the Timeline, Network and Taps lists again.
+  Now only new rows render.
 - **iOS: a long non-Latin body no longer goes missing.** A body cut at
   `maxBodyBytes` in the middle of a character, common with Cyrillic text or
   emoji, was dropped whole. The incomplete character is now left out. Rebuild
