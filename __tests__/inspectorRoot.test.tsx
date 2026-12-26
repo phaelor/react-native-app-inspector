@@ -3,6 +3,8 @@ import { AppState, Text } from 'react-native';
 import type { AppStateStatus } from 'react-native';
 import { InspectorRoot } from '../src/ui';
 import { AppInspector } from '../src/core';
+import { resetQuiet } from '../src/core/quiet';
+import type { InspectorProblem } from '../src/core/types';
 import type { NavigationStateLike } from '../src/modules/navigation';
 
 /** A fake React Navigation container ref with a controllable state stream. */
@@ -90,6 +92,142 @@ describe('<InspectorRoot />', () => {
     expect(AppInspector.getConfig().maxEntries).toBe(99);
     expect(AppInspector.getConfig().modules.actions).toBe(false);
     configure.mockRestore();
+  });
+
+  describe('onProblem', () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+      resetQuiet();
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    function freeze(): void {
+      act(() => {
+        AppInspector.getTimeline().trackFreeze(600);
+        jest.advanceTimersByTime(300);
+      });
+    }
+
+    it('forwards the handler to configure() and delivers problems to it', () => {
+      const configure = jest.spyOn(AppInspector, 'configure');
+      const onProblem = jest.fn<void, [InspectorProblem]>();
+      render(
+        <InspectorRoot onProblem={onProblem}>
+          <Text>app</Text>
+        </InspectorRoot>,
+      );
+      expect(configure).toHaveBeenCalledWith({
+        enabled: true,
+        onProblem: expect.any(Function),
+      });
+      freeze();
+      expect(onProblem).toHaveBeenCalledTimes(1);
+      expect(onProblem.mock.calls[0]?.[0]).toMatchObject({
+        kind: 'frozen-frame',
+        durationMs: 600,
+      });
+      configure.mockRestore();
+    });
+
+    it('calls the latest handler after a re-render without restarting capture', () => {
+      const start = jest.spyOn(AppInspector, 'start');
+      const first = jest.fn();
+      const second = jest.fn();
+      const { rerender } = render(
+        <InspectorRoot onProblem={first}>
+          <Text>app</Text>
+        </InspectorRoot>,
+      );
+      rerender(
+        <InspectorRoot onProblem={second}>
+          <Text>app</Text>
+        </InspectorRoot>,
+      );
+      expect(start).toHaveBeenCalledTimes(1);
+      freeze();
+      expect(first).not.toHaveBeenCalled();
+      expect(second).toHaveBeenCalledTimes(1);
+      start.mockRestore();
+    });
+
+    it('calls a handler that appears after the first render, without restarting capture', () => {
+      const start = jest.spyOn(AppInspector, 'start');
+      const onProblem = jest.fn();
+      const { rerender } = render(
+        <InspectorRoot onProblem={undefined}>
+          <Text>app</Text>
+        </InspectorRoot>,
+      );
+      rerender(
+        <InspectorRoot onProblem={onProblem}>
+          <Text>app</Text>
+        </InspectorRoot>,
+      );
+      freeze();
+      expect(onProblem).toHaveBeenCalledTimes(1);
+      expect(start).toHaveBeenCalledTimes(1);
+      start.mockRestore();
+    });
+
+    it('queues nothing once the handler is removed', () => {
+      const onProblem = jest.fn();
+      const { rerender } = render(
+        <InspectorRoot onProblem={onProblem}>
+          <Text>app</Text>
+        </InspectorRoot>,
+      );
+      rerender(
+        <InspectorRoot onProblem={undefined}>
+          <Text>app</Text>
+        </InspectorRoot>,
+      );
+      const timers = jest.getTimerCount();
+      act(() => {
+        AppInspector.getTimeline().trackFreeze(600);
+      });
+      expect(jest.getTimerCount()).toBe(timers);
+      act(() => {
+        jest.advanceTimersByTime(1000);
+      });
+      expect(onProblem).not.toHaveBeenCalled();
+    });
+
+    it('never calls the handler while disabled', () => {
+      const configure = jest.spyOn(AppInspector, 'configure');
+      const start = jest.spyOn(AppInspector, 'start');
+      const onProblem = jest.fn();
+      render(
+        <InspectorRoot enabled={false} onProblem={onProblem}>
+          <Text>app</Text>
+        </InspectorRoot>,
+      );
+      freeze();
+      expect(onProblem).not.toHaveBeenCalled();
+      expect(configure).not.toHaveBeenCalled();
+      expect(start).not.toHaveBeenCalled();
+      configure.mockRestore();
+      start.mockRestore();
+    });
+
+    it('drops a pending problem on unmount', () => {
+      const onProblem = jest.fn();
+      const { unmount } = render(
+        <InspectorRoot onProblem={onProblem}>
+          <Text>app</Text>
+        </InspectorRoot>,
+      );
+      act(() => {
+        AppInspector.getTimeline().trackFreeze(600);
+      });
+      unmount();
+      act(() => {
+        jest.advanceTimersByTime(1000);
+      });
+      expect(onProblem).not.toHaveBeenCalled();
+    });
   });
 
   describe('AppState', () => {

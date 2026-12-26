@@ -3,7 +3,8 @@ import type { TimelineCorrelation, TimelineEvent } from './types';
 /** How far before a problem the correlation looks for causes. */
 export const DEFAULT_CORRELATION_WINDOW_MS = 2000;
 
-function describeCauses(causes: TimelineEvent[]): string {
+/** The "Possible cause: …" text for correlated events, shared with `onProblem`. */
+export function describeCauses(causes: readonly TimelineEvent[]): string {
   const parts = causes.map((cause) => {
     switch (cause.type) {
       case 'render':
@@ -12,8 +13,6 @@ function describeCauses(causes: TimelineEvent[]): string {
         return `${cause.label} (${cause.durationMs}ms)`;
       case 'navigation':
         return `navigation → ${cause.label}`;
-      case 'memory':
-        return cause.label;
       default:
         return cause.label;
     }

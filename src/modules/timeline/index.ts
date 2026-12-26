@@ -17,8 +17,8 @@ export interface TimelineOptions {
   maxEvents?: number;
   /** Wall clock (epoch ms). Defaults to `Date.now`. */
   now?: () => number;
-  /** Called whenever the event list changes. */
-  onChange?: (events: TimelineEvent[]) => void;
+  /** Called whenever the event list changes; `added` is the new event, if any. */
+  onChange?: (events: TimelineEvent[], added?: TimelineEvent) => void;
   /** Network duration (ms) at/above which a request is "slow". Default 1000. */
   slowNetworkMs?: number;
   /** Render duration (ms) at/above which a commit lands on the timeline. Default 50. */
@@ -124,7 +124,7 @@ export class Timeline {
     if (this.events.length > this.options.maxEvents) {
       this.events.shift();
     }
-    this.options.onChange([...this.events]);
+    this.options.onChange([...this.events], event);
     return event;
   }
 

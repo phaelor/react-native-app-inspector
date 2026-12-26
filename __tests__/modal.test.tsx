@@ -4,6 +4,7 @@ import { InspectorModal } from '../src/ui';
 import { splitUrl } from '../src/ui/panel/NetworkTab';
 import { AppInspector } from '../src/core';
 import { ThemeProvider, darkTheme, lightTheme } from '../src/ui/theme';
+import { isQuiet, resetQuiet } from '../src/core/quiet';
 
 function pushRequest(over: Record<string, unknown> = {}): void {
   act(() => {
@@ -23,6 +24,20 @@ describe('<InspectorModal />', () => {
   beforeEach(() => {
     AppInspector.configure();
     AppInspector.clear();
+  });
+
+  it('marks the inspector quiet while visible and on the hiding render, not before', () => {
+    resetQuiet();
+    const { rerender } = render(<InspectorModal visible={false} />);
+    expect(isQuiet()).toBe(false);
+    rerender(<InspectorModal visible />);
+    expect(isQuiet()).toBe(true);
+    resetQuiet();
+    rerender(<InspectorModal visible={false} />);
+    expect(isQuiet()).toBe(true);
+    resetQuiet();
+    rerender(<InspectorModal visible={false} />);
+    expect(isQuiet()).toBe(false);
   });
 
   it('renders the header and tabs when visible', () => {

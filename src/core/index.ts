@@ -42,6 +42,7 @@ import {
   type StorageInspectorAdapter,
 } from '../modules/storage';
 import { ScreenMonitor } from '../modules/screens';
+import { ProblemReporter, describeProblemCauses } from '../modules/problems';
 import { InteractionTracker } from '../modules/interactions';
 import { uid } from './uid';
 
@@ -97,7 +98,10 @@ export interface NativeMetricsProvider {
 
 /** Config with all module flags resolved; adapters are held separately. */
 type ResolvedConfig = Required<
-  Omit<AppInspectorConfig, 'storage' | 'clipboard' | 'storages' | 'network'>
+  Omit<
+    AppInspectorConfig,
+    'storage' | 'clipboard' | 'storages' | 'network' | 'onProblem'
+  >
 > & { network: Required<NetworkCaptureOptions> };
 
 const DEFAULT_CONFIG: ResolvedConfig = {
@@ -142,12 +146,20 @@ class AppInspectorController {
   private readonly store = new InspectorStore(DEFAULT_CONFIG.maxEntries);
   private perf: PerformanceMonitor | null = null;
   private readonly timeline = new Timeline({
-    onChange: (events) => {
+    onChange: (events, added) => {
       this.store.setTimeline(events);
       if (events[events.length - 1]?.severity === 'error') {
         this.persistence?.noteProblem();
       }
+      if (added && this.running) {
+        this.problems.observe(added);
+      }
     },
+  });
+  private readonly problems = new ProblemReporter({
+    describeCause: (event) => this.describeProblemCause(event),
+    onHandlerError: (kind) =>
+      this.timeline.trackError('onProblem handler threw', 'warn', { kind }),
   });
   private readonly screenMonitor = new ScreenMonitor({
     onChange: (reports) => this.store.setScreens(reports),
@@ -221,7 +233,7 @@ class AppInspectorController {
    * `start()`.
    */
   configure(config: AppInspectorConfig = {}): void {
-    const { storage, clipboard, storages, ...rest } = config;
+    const { storage, clipboard, storages, onProblem, ...rest } = config;
     this.config = {
       ...DEFAULT_CONFIG,
       ...rest,
@@ -234,6 +246,12 @@ class AppInspectorController {
       storages ??
       (isAsyncStorageLike(storage) ? [asyncStorageAdapter(storage)] : []);
     this.clipboard = clipboard ?? null;
+    this.problems.setHandler(onProblem ?? null);
+  }
+
+  /** Render, navigation and memory events just before a problem. */
+  private describeProblemCause(event: TimelineEvent): string | undefined {
+    return describeProblemCauses(this.timeline.correlate(event)?.causes ?? []);
   }
 
   /**
@@ -453,6 +471,14 @@ class AppInspectorController {
     this.perf?.resume();
   }
 
+  /**
+   * @internal `InspectorRoot` follows its `onProblem` prop with this, so a
+   * handler that appears or disappears after mount needs no capture restart.
+   */
+  setProblemHandler(handler: AppInspectorConfig['onProblem'] | null): void {
+    this.problems.setHandler(handler ?? null);
+  }
+
   /** @internal Forwarded by `InspectorRoot` for every AppState change. */
   notifyAppState(state: string): void {
     if (state === 'active') {
@@ -472,6 +498,7 @@ class AppInspectorController {
     this.networkLogger?.stop();
     this.networkLogger = null;
     this.errorTracker.stop();
+    this.problems.reset();
     void this.save('stop');
     this.persistence?.stopCheckpoints();
     this.running = false;
@@ -671,6 +698,7 @@ class AppInspectorController {
   /** Clear all captured buffers. */
   clear(): void {
     this.timeline.clear();
+    this.problems.reset();
     this.screenMonitor.clear();
     this.interactionTracker.clear();
     this.store.clear();

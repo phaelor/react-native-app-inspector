@@ -21,6 +21,15 @@
   before it can be scrubbed. A saved session has no bodies, headers or cURL
   and does not record a request still pending when the app died; a 0.3.x
   save shows the timeline only.
+- **`onProblem` reports FPS drops, frozen frames, memory jumps and slow
+  renders or taps to your code.** Set it on `InspectorRoot` or in
+  `configure()` to forward them to an error tracker. Each problem has a
+  `kind`, `severity`, `screen`, `message`, `timestamp`, `eventId` and an
+  optional `cause`. It is delivered a moment after detection, at most once
+  per `kind` and screen every 30 seconds. FPS drops, freezes and slow renders
+  are not reported while the panel is open or just after a save.
+  `slow-render` needs a development build. Keep a `default` branch for kinds
+  added later. New exported type: `InspectorProblem`.
 
 ### Changed
 

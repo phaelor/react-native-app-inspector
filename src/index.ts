@@ -87,6 +87,7 @@ export type {
   PersistenceAdapter,
   ClipboardAdapter,
   StorageInspectorAdapter,
+  InspectorProblem,
   InspectorSnapshot,
   NetworkLogEntry,
   ActionLogEntry,

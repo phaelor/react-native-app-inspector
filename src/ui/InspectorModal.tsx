@@ -12,9 +12,11 @@ import {
   View,
 } from 'react-native';
 import { AppInspector } from '../core';
+import { markQuiet } from '../core/quiet';
 import { sessionSource } from '../core/stateAt';
 import { shareLogs, shareSession } from '../export/share';
 import type { NetworkLogEntry } from '../core/types';
+import { PROBLEM_QUIET_MS } from '../modules/problems';
 import type { PreviousSessionStatus } from '../modules/persistence';
 import { formatTime } from './replay/format';
 import { announce } from './announce';
@@ -313,6 +315,15 @@ export function InspectorModal({
   if (visible) {
     markInspectorUiRender();
   }
+  // The panel's own renders and the frames lost closing it must not reach
+  // onProblem; the hiding render still marks, so the close is covered too.
+  const wasVisible = useRef(false);
+  useEffect(() => {
+    if (visible || wasVisible.current) {
+      markQuiet(PROBLEM_QUIET_MS);
+    }
+    wasVisible.current = visible;
+  });
   const { styles, theme } = usePanelStyles();
   const live = useInspectorState(visible);
   const safeArea = useModalInsets(visible);

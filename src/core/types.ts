@@ -84,7 +84,48 @@ export interface AppInspectorConfig {
    */
   storages?: StorageInspectorAdapter[];
   network?: NetworkCaptureOptions;
+  /**
+   * Called when the inspector detects an FPS drop, a frozen frame, a memory
+   * jump, a slow render (development builds only) or a slow interaction.
+   * Rate-limited and delivered off the render path; nothing is stored. Keep a
+   * `default` branch: new kinds can be added in a minor release.
+   */
+  onProblem?: (problem: InspectorProblem) => void;
 }
+
+interface InspectorProblemBase {
+  severity: 'warn' | 'error';
+  /** Fixed-format text. Group by `kind` and `screen`, not by `message`. */
+  message: string;
+  /** Screen that was active when the problem was detected, if known. */
+  screen?: string;
+  /** Epoch milliseconds when the problem was detected. */
+  timestamp: number;
+  /** Id of the matching Timeline event. */
+  eventId: string;
+  /** Render, navigation or memory events just before the problem, if any. */
+  cause?: string;
+}
+
+/** A problem reported through {@link AppInspectorConfig.onProblem}. */
+export type InspectorProblem =
+  | (InspectorProblemBase & {
+      kind: 'fps-drop';
+      fromFps: number;
+      toFps: number;
+    })
+  | (InspectorProblemBase & { kind: 'frozen-frame'; durationMs: number })
+  | (InspectorProblemBase & {
+      kind: 'memory-jump';
+      beforeMb: number;
+      afterMb: number;
+    })
+  | (InspectorProblemBase & {
+      kind: 'slow-render';
+      profilerId: string;
+      durationMs: number;
+    })
+  | (InspectorProblemBase & { kind: 'slow-interaction'; latencyMs: number });
 
 /** A single captured network request/response pair. */
 export interface NetworkLogEntry {

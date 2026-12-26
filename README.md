@@ -87,6 +87,7 @@ All props are optional:
   modules={{ network: true, errors: true, performance: true, slowScreens: true }}
   network={{ captureBodies: true, maxBodyBytes: 32768, captureHeaders: true }}
   maxEntries={500}             // ring-buffer size per feed
+  onProblem={report}           // FPS drops, freezes, memory jumps, slow renders and taps
 />
 ```
 
@@ -148,6 +149,8 @@ falls back to measuring up to the next presented frame: close, but less exact.
 | FPS, CPU, memory, JS heap, frozen frames, startup marks | work |
 | Tap → response latency, automatic | works |
 | Per-component render stats, slow-render events | **development only** |
+| `onProblem`: `fps-drop`, `frozen-frame`, `memory-jump`, `slow-interaction` | work |
+| `onProblem`: `slow-render` | **development only** |
 
 Render statistics need React's profiler timings, which production React does
 not produce at all.
@@ -309,6 +312,64 @@ app died is not recorded, so the last seconds show finished requests only. A
 session saved by 0.3.x has the timeline only; the other tabs say so. A saved
 session ends at its last save, so a native crash or a kill after that is not
 in it. **Clear session** deletes it.
+</details>
+
+<details>
+<summary><b>Forward problems to an error tracker</b></summary>
+
+```tsx
+<InspectorRoot
+  enabled={__DEV__ || isStaging}
+  onProblem={(problem) => {
+    switch (problem.kind) {
+      case 'fps-drop':
+      case 'frozen-frame':
+      case 'memory-jump':
+      case 'slow-render':
+      case 'slow-interaction':
+        Sentry.captureMessage(`${problem.kind} on ${problem.screen ?? 'unknown'}`, {
+          level: problem.severity === 'error' ? 'error' : 'warning',
+          extra: { ...problem },
+        });
+        break;
+      default:
+        break; // kinds added in a later release
+    }
+  }}
+>
+  <App />
+</InspectorRoot>
+```
+
+| `kind` | Fields | Release build |
+|---|---|---|
+| `fps-drop` | `fromFps`, `toFps` | yes |
+| `frozen-frame` | `durationMs` | yes |
+| `memory-jump` | `beforeMb`, `afterMb` (growth only) | yes |
+| `slow-render` | `profilerId`, `durationMs` | development only |
+| `slow-interaction` | `latencyMs` | yes |
+
+Every problem also has `severity` (`warn` or `error`), `message`, `screen`,
+`timestamp`, `eventId` and, when a slow render, a navigation or a memory jump
+came just before it, `cause`. A problem is whatever the Timeline already
+marks `warn` or `error`, so the thresholds are the ones you see in the panel.
+
+- The handler is called a moment after detection (about 250 ms), never inside
+  a render, and an exception it throws is caught. The inspector adds one
+  `onProblem handler threw` row to the Timeline once per start or Clear, not
+  one per call.
+- At most one problem per `kind` and `screen` is delivered every 30 seconds; a
+  higher severity gets through. This is a sample, not a count: do not use it
+  to measure how often something happens.
+- An FPS drop within 2 seconds of another problem is dropped: it is the same
+  incident.
+- FPS drops, freezes and slow renders are not reported while the panel is
+  open, for 2 seconds after it closes, or right after the inspector saves the
+  session: that work is the inspector's own.
+- `message` is fixed text, but its wording can change between releases. Group
+  by `kind` and `screen`, not by `message`. Keep a `default` branch.
+- Nothing is stored, and a session saved by an earlier launch never triggers
+  it.
 </details>
 
 <details>

@@ -5,7 +5,14 @@ import { buildSnapshot, exportLogs } from '../src/export';
 import { PerformanceMonitor } from '../src/modules/performance';
 import { RenderTracker } from '../src/modules/render';
 import { StartupTracker } from '../src/modules/startup';
-import type { NativeNetworkEvent, PerformanceSample } from '../src/core/types';
+import { resetQuiet } from '../src/core/quiet';
+import { serializeSession } from '../src/modules/persistence/format';
+import type {
+  InspectorProblem,
+  NativeNetworkEvent,
+  PerformanceSample,
+  PersistenceAdapter,
+} from '../src/core/types';
 import type { NativeMetricsProvider } from '../src/core';
 
 const sampleFixture = (jsFps: number): PerformanceSample => ({
@@ -148,6 +155,204 @@ describe('AppInspector controller', () => {
 
     expect(seen).toEqual([1, 2]); // listener not called after unsubscribe
     expect(AppInspector.getState().performance).toHaveLength(3); // data still stored
+  });
+});
+
+describe('onProblem', () => {
+  let calls: InspectorProblem[];
+  const handler = (problem: InspectorProblem): void => {
+    calls.push(problem);
+  };
+  const noPerf = { performance: false, errors: false };
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    resetQuiet();
+    calls = [];
+    AppInspector.stop();
+    AppInspector.configure({ modules: noPerf, onProblem: handler });
+    AppInspector.clear();
+    AppInspector.start();
+  });
+
+  afterEach(() => {
+    AppInspector.stop();
+    AppInspector.configure();
+    AppInspector.clear();
+    resetQuiet();
+    jest.useRealTimers();
+  });
+
+  it('calls the handler 250 ms after a frozen frame, never synchronously', () => {
+    AppInspector.getTimeline().trackFreeze(900);
+    expect(calls).toEqual([]);
+    jest.advanceTimersByTime(249);
+    expect(calls).toEqual([]);
+    jest.advanceTimersByTime(1);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({
+      kind: 'frozen-frame',
+      durationMs: 900,
+      severity: 'error',
+    });
+  });
+
+  it('does not call a handler that records a slow render itself again', () => {
+    const recorded: string[] = [];
+    AppInspector.configure({
+      modules: noPerf,
+      onProblem: (problem) => {
+        recorded.push(problem.kind);
+        AppInspector.getTimeline().trackRender('Echo', 300, 'update');
+      },
+    });
+    AppInspector.stop();
+    AppInspector.start();
+    AppInspector.getTimeline().trackFreeze(900);
+    jest.advanceTimersByTime(60_000);
+    expect(recorded).toEqual(['frozen-frame']);
+  });
+
+  it('stops delivering after stop() and ignores events while stopped', () => {
+    AppInspector.getTimeline().trackFreeze(900);
+    AppInspector.stop();
+    jest.advanceTimersByTime(1000);
+    expect(calls).toEqual([]);
+    AppInspector.getTimeline().trackFreeze(900);
+    jest.advanceTimersByTime(1000);
+    expect(calls).toEqual([]);
+  });
+
+  it('forgets the cooldown on clear()', () => {
+    AppInspector.getTimeline().trackFreeze(900);
+    jest.advanceTimersByTime(250);
+    expect(calls).toHaveLength(1);
+    jest.advanceTimersByTime(3000);
+    AppInspector.getTimeline().trackFreeze(900);
+    jest.advanceTimersByTime(250);
+    expect(calls).toHaveLength(1);
+    AppInspector.clear();
+    jest.advanceTimersByTime(3000);
+    AppInspector.getTimeline().trackFreeze(900);
+    jest.advanceTimersByTime(250);
+    expect(calls).toHaveLength(2);
+  });
+
+  it('drops the handler on configure() without one', () => {
+    AppInspector.configure({ modules: noPerf });
+    AppInspector.getTimeline().trackFreeze(900);
+    jest.advanceTimersByTime(1000);
+    expect(calls).toEqual([]);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('survives a throwing handler and shows one Timeline row per cycle', () => {
+    AppInspector.configure({
+      modules: noPerf,
+      onProblem: () => {
+        throw new Error('tracker down: secret-token');
+      },
+    });
+    AppInspector.stop();
+    AppInspector.start();
+    AppInspector.getTimeline().trackFreeze(900);
+    expect(() => jest.advanceTimersByTime(250)).not.toThrow();
+    jest.advanceTimersByTime(30_000);
+    AppInspector.getTimeline().trackFreeze(900);
+    jest.advanceTimersByTime(250);
+    const rows = AppInspector.getState().timeline.filter(
+      (e) => e.type === 'error',
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      label: 'onProblem handler threw',
+      severity: 'warn',
+      data: { kind: 'frozen-frame' },
+    });
+    expect(JSON.stringify(rows[0])).not.toContain('secret-token');
+  });
+
+  it('reports the screen the interaction was attributed to, and no tap text', () => {
+    AppInspector.trackNavigation('Home');
+    AppInspector.trackNavigation('Stats');
+    AppInspector.getTimeline().trackInteraction('Open stats', 400, 'Home');
+    jest.advanceTimersByTime(250);
+    expect(calls).toMatchObject([
+      { kind: 'slow-interaction', screen: 'Home', severity: 'error' },
+    ]);
+    expect(JSON.stringify(calls)).not.toContain('Open stats');
+  });
+
+  it('adds the render that likely caused the problem, and never a request', () => {
+    AppInspector.trackNavigation('Home');
+    AppInspector.trackNetwork({
+      method: 'GET',
+      url: 'https://api.example.com/users/42',
+      status: 200,
+      durationMs: 2000,
+    });
+    AppInspector.getTimeline().trackRender('StatsScreen', 600, 'update');
+    AppInspector.getTimeline().trackFreeze(900);
+    jest.advanceTimersByTime(250);
+    const freeze = calls.find((p) => p.kind === 'frozen-frame');
+    expect(freeze?.cause).toContain('StatsScreen render (600ms)');
+    expect(freeze?.cause).not.toContain('/users');
+  });
+
+  it('never reports a previous session', async () => {
+    const store = new Map<string, string>();
+    store.set(
+      '@app-inspector/last-session',
+      serializeSession(
+        {
+          session: 'previous-run',
+          startedAt: 1,
+          events: [
+            {
+              id: 'f1',
+              type: 'fps',
+              label: 'Frozen frame 900ms',
+              timestamp: Date.now(),
+              sinceStartMs: 1,
+              durationMs: 900,
+              severity: 'error',
+              data: { frozen: true, stallMs: 900 },
+            },
+            {
+              id: 'e1',
+              type: 'error',
+              label: 'Fatal',
+              timestamp: Date.now(),
+              sinceStartMs: 2,
+              severity: 'error',
+              data: { fatal: true },
+            },
+          ],
+        },
+        { savedAt: Date.now(), reason: 'fatal' },
+      ),
+    );
+    const adapter: PersistenceAdapter = {
+      getItem: (key) => Promise.resolve(store.get(key) ?? null),
+      setItem: (key, value) => {
+        store.set(key, value);
+        return Promise.resolve();
+      },
+      removeItem: (key) => {
+        store.delete(key);
+        return Promise.resolve();
+      },
+    };
+    AppInspector.stop();
+    AppInspector.configure({
+      modules: noPerf,
+      onProblem: handler,
+      storage: adapter,
+    });
+    AppInspector.start();
+    await jest.advanceTimersByTimeAsync(60_000);
+    expect(AppInspector.getPreviousSession()?.events).toHaveLength(2);
+    expect(calls).toEqual([]);
   });
 });
 

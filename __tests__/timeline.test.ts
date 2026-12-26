@@ -306,3 +306,15 @@ describe('latestProblem', () => {
     expect(latestProblem([])).toBeUndefined();
   });
 });
+
+describe('Timeline onChange', () => {
+  it('passes the added event as the second argument, and none on clear()', () => {
+    const onChange = jest.fn();
+    const timeline = new Timeline({ now: () => 1000, onChange });
+    const event = timeline.trackFreeze(500);
+    expect(onChange).toHaveBeenLastCalledWith([event], event);
+    timeline.clear();
+    expect(onChange).toHaveBeenLastCalledWith([]);
+    expect(onChange.mock.calls[1]).toHaveLength(1);
+  });
+});
