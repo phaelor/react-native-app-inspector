@@ -129,6 +129,7 @@ export function makePanelStyles(t: Theme) {
       color: t.muted,
       fontSize: 11,
       minWidth: 46,
+      paddingRight: 6,
       fontVariant: ['tabular-nums'],
     },
     tagChip: {

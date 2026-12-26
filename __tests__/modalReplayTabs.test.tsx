@@ -185,6 +185,44 @@ describe('<InspectorModal /> tabs as of the cursor', () => {
       ).toBeTruthy();
     });
 
+    it('keeps what a GraphQL response said out of the moment before it', () => {
+      const t = Date.now();
+      addEvent({ type: 'lifecycle', label: 'B', timestamp: t - 2500 });
+      addEvent({ type: 'lifecycle', label: 'C', timestamp: t - 500 });
+      pushRequest({
+        id: 'graphql',
+        method: 'POST',
+        startedAt: t - 3000,
+        durationMs: 2000,
+        status: 200,
+        responseBody: { errors: [{ message: 'Not signed in' }] },
+        graphql: {
+          type: 'query',
+          name: 'GetCart',
+          count: 1,
+          errors: 1,
+          errorCode: 'UNAUTHENTICATED',
+        },
+      });
+      pushRequest({ id: 'plain', startedAt: t - 2900, durationMs: 1000 });
+      render(<InspectorModal visible initialTab="network" />);
+      expect(screen.getByText('Not signed in')).toBeTruthy();
+      press('inspector-pause-toggle');
+      press('inspector-scrubber-prev');
+      press('inspector-scrubber-prev');
+
+      expect(screen.getAllByText('pending')).toHaveLength(2);
+      expect(screen.queryByText('Not signed in')).toBeNull();
+      // Offered while the only GraphQL request is still running, and lists it.
+      fireEvent.press(screen.getByText('GraphQL'));
+      expect(screen.queryByText('/plain')).toBeNull();
+      fireEvent.press(screen.getByText('query GetCart'));
+      expect(screen.getByText('operation')).toBeTruthy();
+      expect(screen.queryByText('errors')).toBeNull();
+      expect(screen.queryByText('UNAUTHENTICATED')).toBeNull();
+      expect(screen.queryByText('Not signed in')).toBeNull();
+    });
+
     it('keeps cURL for a paused live request', () => {
       jest.spyOn(AppInspector, 'canCopy').mockReturnValue(true);
       arrange();
@@ -400,6 +438,31 @@ describe('<InspectorModal /> tabs as of the cursor', () => {
       expect(screen.getByText('GET')).toBeTruthy();
       expect(screen.queryByText('Copy cURL')).toBeNull();
       expect(screen.queryByText('No response body captured.')).toBeNull();
+      expect(
+        screen.getByText('Headers and bodies are not saved with a session.'),
+      ).toBeTruthy();
+    });
+
+    it('names a saved GraphQL request and counts its errors', async () => {
+      await open({
+        startedAt: now - 30_000,
+        events: [event({})],
+        network: [
+          {
+            id: 'g1',
+            method: 'POST',
+            url: 'https://api.example.com/graphql',
+            status: 200,
+            startedAt: now - 20_000,
+            durationMs: 120,
+            graphql: { type: 'mutation', name: 'Pay', count: 1, errors: 2 },
+          },
+        ],
+      });
+      tab('Network');
+      fireEvent.press(screen.getByText('Failed'));
+      fireEvent.press(screen.getByText('mutation Pay'));
+      expect(screen.getByText('errors')).toBeTruthy();
       expect(
         screen.getByText('Headers and bodies are not saved with a session.'),
       ).toBeTruthy();

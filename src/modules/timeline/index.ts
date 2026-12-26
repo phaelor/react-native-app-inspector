@@ -192,16 +192,23 @@ export class Timeline {
     });
   }
 
-  trackNetwork(input: NetworkEventInput): TimelineEvent {
+  /**
+   * `operation` names a GraphQL request: its label replaces the path, and a
+   * response with errors is an error however fast it was.
+   */
+  trackNetwork(
+    input: NetworkEventInput,
+    operation?: { label: string; failed: boolean },
+  ): TimelineEvent {
     const severity: TimelineSeverity =
-      input.durationMs >= this.options.slowNetworkMs * 3
+      operation?.failed || input.durationMs >= this.options.slowNetworkMs * 3
         ? 'error'
         : input.durationMs >= this.options.slowNetworkMs
           ? 'warn'
           : 'info';
     return this.add({
       type: 'network',
-      label: `${input.method} ${shortUrl(input.url)}`,
+      label: `${input.method} ${operation ? operation.label : shortUrl(input.url)}`,
       durationMs: Math.round(input.durationMs),
       severity,
       data: { url: input.url, status: input.status },

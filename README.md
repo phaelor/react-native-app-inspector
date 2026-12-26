@@ -117,7 +117,13 @@ never reach the panel, the export or a persisted session:
   `apiKey`, `authorization`, `cookie`, `signature`, `privateKey` and their
   common variants, matched case- and separator-insensitively;
 - query parameters inside headers whose value is a URL (`Location`,
-  `Referer`), which servers often echo back complete with the key you sent.
+  `Referer`), which servers often echo back complete with the key you sent;
+- the same keys inside a JSON body the native layer cut at `maxBodyBytes`,
+  inside the parts of a `multipart/form-data` body (file contents are shown
+  as `[file]`), inside JSON in a query parameter or form field such as
+  `variables=`, and inside GraphQL `variables` sent as a JSON string.
+  A value written into the query text itself (`login(password: "…")`) is not
+  masked in the Network tab: pass secrets as variables.
 
 > **It is still your real traffic.** Anything not on that list — order
 > contents, e-mail addresses, whatever your API returns — is shown in full to
@@ -125,6 +131,33 @@ never reach the panel, the export or a persisted session:
 > gate it behind `enabled={__DEV__}` or a staging-only flag rather than
 > shipping it to users. Set `network={{ captureBodies: false, captureHeaders:
 > false }}` if even that is too much.
+
+### GraphQL
+
+A request that carries a GraphQL operation is titled by it in the Network
+tab (`query GetCart`, `mutation Save +2` for a batch of three), with the
+endpoint below and a **GraphQL** filter. The detail view has a GraphQL
+section: operation, first field, number of operations, errors and the first
+error message. Nothing to configure; it needs `captureBodies`.
+
+A GraphQL server answers `200` with an `errors` array, so a response with
+errors counts as **failed**: it shows in the Failed filter, in the tab count
+and in red. A persisted-query miss (`PersistedQueryNotFound` or
+`PersistedQueryNotSupported`), which the client answers by sending the query
+again, is not an error. A response larger than `maxBodyBytes` is cut and not
+checked for errors.
+
+Recognised: a JSON `POST` with a `query` (and `operationName`), a batch (an
+array of those), a persisted query sent by hash without its text (shown as
+`persisted GetCart`, the hash is shown as 8 characters), a `GET` with a
+`query` or `extensions` parameter, and, with native capture, a multipart file
+upload (`operations` + `map`). A `query` field that is not a GraphQL
+document, like a search term, is not an operation. A request body larger
+than `maxBodyBytes` is not recognised, and the JS capture cannot see inside a
+`FormData` body, so an upload is only marked when native capture is on. On
+iOS that also takes a captured part that is valid UTF-8: a photo within the
+first `maxBodyBytes` hides the whole body, and the request keeps its path as
+the title.
 
 ## Console logs
 
@@ -281,6 +314,10 @@ previous?.device; previous?.startup;
 - **Network entries keep metadata only** — id, method, URL, status, start and
   duration. Bodies and headers are never written. Query values of secret keys,
   userinfo and fragments are removed from URLs.
+  A GraphQL entry also keeps its operation (type, name, first field, counts
+  and the error count and code) but never the query, variables, hash or error
+  text, and its URL loses the query string. The timeline names the operation
+  too.
 - **Free text cannot be reliably redacted.** Tokens and passwords in console
   messages and error text are scrubbed on a best-effort basis; a secret
   written in plain prose goes through. Action payloads are not saved.

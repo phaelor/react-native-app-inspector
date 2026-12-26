@@ -95,6 +95,7 @@ export type {
   InspectorProblem,
   InspectorSnapshot,
   NetworkLogEntry,
+  NetworkGraphqlInfo,
   ActionLogEntry,
   ConsoleLevel,
   ConsoleLogEntry,

@@ -1,12 +1,18 @@
 import type {
   ConsoleLevel,
   ConsoleLogEntry,
+  NetworkGraphqlInfo,
   NetworkLogEntry,
   PerformanceSample,
   TimelineEvent,
   TimelineEventType,
   TimelineSeverity,
 } from './types';
+import {
+  endpointOf,
+  isGraphqlCode,
+  isGraphqlName,
+} from '../modules/network/graphql';
 import {
   isSecretKey,
   redactText,
@@ -101,6 +107,7 @@ const MAX_DATA_KEYS = 20;
 const MAX_DATA_STRING = 512;
 const SHRUNK_LABEL = 512;
 const MAX_URL_CHARS = 512;
+const MAX_GRAPHQL_COUNT = 100_000;
 
 const EVENT_TYPES: ReadonlySet<string> = new Set<TimelineEventType>([
   'lifecycle',
@@ -267,6 +274,52 @@ function sanitizePerformance(raw: unknown): PerformanceSample | null {
   return sample;
 }
 
+function isGraphqlType(value: unknown): value is NetworkGraphqlInfo['type'] {
+  return value === 'query' || value === 'mutation' || value === 'subscription';
+}
+
+function graphqlText(
+  value: unknown,
+  accepts: (text: string) => boolean,
+): string | undefined {
+  return typeof value === 'string' && accepts(value) ? value : undefined;
+}
+
+/** Names and counts only: no query text, variables, hash or error message. */
+export function sanitizeGraphqlInfo(raw: unknown): NetworkGraphqlInfo | null {
+  if (!isRecord(raw) || !isFiniteNumber(raw.count) || raw.count < 1) {
+    return null;
+  }
+  const info: NetworkGraphqlInfo = {
+    count: Math.min(Math.trunc(raw.count), MAX_GRAPHQL_COUNT),
+  };
+  if (isGraphqlType(raw.type)) {
+    info.type = raw.type;
+  }
+  const name = graphqlText(raw.name, isGraphqlName);
+  if (name !== undefined) {
+    info.name = name;
+  }
+  const field = graphqlText(raw.field, isGraphqlName);
+  if (field !== undefined) {
+    info.field = field;
+  }
+  if (raw.persisted === true) {
+    info.persisted = true;
+  }
+  if (raw.upload === true) {
+    info.upload = true;
+  }
+  if (isFiniteNumber(raw.errors) && raw.errors >= 1) {
+    info.errors = Math.min(Math.trunc(raw.errors), MAX_GRAPHQL_COUNT);
+  }
+  const errorCode = graphqlText(raw.errorCode, isGraphqlCode);
+  if (errorCode !== undefined) {
+    info.errorCode = errorCode;
+  }
+  return info;
+}
+
 /** Allowlist: bodies and headers are never written to disk. */
 function sanitizeNetwork(raw: unknown): NetworkLogEntry | null {
   if (
@@ -292,6 +345,11 @@ function sanitizeNetwork(raw: unknown): NetworkLogEntry | null {
   }
   if (isFiniteNumber(raw.durationMs)) {
     entry.durationMs = raw.durationMs;
+  }
+  const graphql = sanitizeGraphqlInfo(raw.graphql);
+  if (graphql) {
+    entry.graphql = graphql;
+    entry.url = endpointOf(entry.url);
   }
   return entry;
 }
@@ -348,6 +406,11 @@ function sanitizeLog(raw: unknown): ConsoleLogEntry | null {
   return entry;
 }
 
+function shrinkNetwork(entry: NetworkLogEntry): NetworkLogEntry {
+  const { graphql: _graphql, ...rest } = entry;
+  return rest;
+}
+
 const timeline = defineTrack<TimelineEvent>({
   key: 'timeline',
   field: 'events',
@@ -377,9 +440,10 @@ const network = defineTrack<NetworkLogEntry>({
   time: (entry) => entry.startedAt,
   end: (entry) => entry.startedAt + Math.max(0, entry.durationMs ?? 0),
   cap: 500,
-  maxEntryChars: 720,
+  maxEntryChars: 1088,
   weight: 2,
   sanitize: sanitizeNetwork,
+  shrink: shrinkNetwork,
 });
 
 const logs = defineTrack<ConsoleLogEntry>({

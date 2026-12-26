@@ -8,7 +8,8 @@ import {
   View,
 } from 'react-native';
 import type { InspectorState } from '../../core';
-import type { NetworkLogEntry } from '../../core/types';
+import type { NetworkGraphqlInfo, NetworkLogEntry } from '../../core/types';
+import { graphqlDetails, operationLabel } from '../../modules/network/graphql';
 import { Row } from './Row';
 import { CopyButton } from './CopyButton';
 import { usePanelStyles } from './styles';
@@ -18,10 +19,20 @@ import { useScrollToNewest } from '../replay/useScrollToNewest';
 import type { ReplayView } from '../replay/view';
 import { ReplayNote } from './ReplayNote';
 
-/** Entries are recorded on completion, so a missing status means no response. */
+/**
+ * Entries are recorded on completion, so a missing status means no response.
+ * A GraphQL server answers 200 with `errors`, which is a failure too.
+ */
 export function isFailedRequest(entry: NetworkLogEntry): boolean {
-  return entry.status === undefined || entry.status >= 400;
+  return (
+    entry.status === undefined ||
+    entry.status >= 400 ||
+    (entry.graphql?.errors ?? 0) > 0
+  );
 }
+
+const isGraphql = (entry: NetworkLogEntry): boolean =>
+  entry.graphql !== undefined;
 
 function statusColor(status: number | undefined, theme: Theme): string {
   if (status === undefined || status >= 400) {
@@ -74,6 +85,43 @@ function asCurl(entry: NetworkLogEntry): string {
   return parts.join(' \\\n');
 }
 
+function GraphqlSection({
+  entry,
+  info,
+  pending,
+}: {
+  entry: NetworkLogEntry;
+  info: NetworkGraphqlInfo;
+  /** Not answered at the shown moment, so its errors are not known yet. */
+  pending: boolean;
+}): ReactElement {
+  const { styles } = usePanelStyles();
+  const { hash, message } = graphqlDetails(entry, info);
+  return (
+    <>
+      <Text style={styles.sectionTitle}>GraphQL</Text>
+      <Row label="operation" value={operationLabel(info)} />
+      {info.field !== undefined && info.field !== info.name ? (
+        <Row label="field" value={info.field} />
+      ) : null}
+      {info.count > 1 ? (
+        <Row label="operations" value={String(info.count)} />
+      ) : null}
+      {info.persisted ? <Row label="persisted" value={hash ?? 'yes'} /> : null}
+      {info.upload ? <Row label="upload" value="multipart" /> : null}
+      {!pending && info.errors !== undefined ? (
+        <Row label="errors" value={String(info.errors)} />
+      ) : null}
+      {!pending && info.errorCode !== undefined ? (
+        <Row label="error code" value={info.errorCode} />
+      ) : null}
+      {!pending && message !== undefined ? (
+        <Row label="message" value={message} />
+      ) : null}
+    </>
+  );
+}
+
 function NetworkDetail({
   entry,
   onBack,
@@ -117,6 +165,14 @@ function NetworkDetail({
         <Row label="duration" value={`${pendingMs} ms so far`} />
       ) : entry.durationMs !== undefined ? (
         <Row label="duration" value={`${Math.round(entry.durationMs)} ms`} />
+      ) : null}
+
+      {entry.graphql ? (
+        <GraphqlSection
+          entry={entry}
+          info={entry.graphql}
+          pending={pendingMs !== undefined}
+        />
       ) : null}
 
       {saved ? (
@@ -199,6 +255,11 @@ function NetworkRow({
 }): ReactElement {
   const { styles, theme } = usePanelStyles();
   const { host, path } = splitUrl(entry.url);
+  const graphql = entry.graphql;
+  const message =
+    graphql && pendingMs === undefined
+      ? graphqlDetails(entry, graphql).message
+      : undefined;
   return (
     <TouchableOpacity
       accessibilityRole="button"
@@ -210,11 +271,20 @@ function NetworkRow({
       </View>
       <View style={styles.netUrlCol}>
         <Text style={styles.netUrl} numberOfLines={1} ellipsizeMode="middle">
-          {path}
+          {graphql ? operationLabel(graphql) : path}
         </Text>
-        {host ? (
+        {graphql || host ? (
           <Text style={styles.netHost} numberOfLines={1}>
-            {host}
+            {graphql ? `${host}${path.split(/[?#]/)[0]}` : host}
+            {graphql?.upload ? ' · upload' : ''}
+          </Text>
+        ) : null}
+        {message !== undefined ? (
+          <Text
+            style={[styles.netHost, { color: theme.bad }]}
+            numberOfLines={1}
+          >
+            {message}
           </Text>
         ) : null}
       </View>
@@ -230,7 +300,9 @@ function NetworkRow({
             color:
               pendingMs !== undefined
                 ? theme.muted
-                : statusColor(entry.status, theme),
+                : isFailedRequest(entry)
+                  ? theme.bad
+                  : statusColor(entry.status, theme),
           },
         ]}
       >
@@ -260,6 +332,7 @@ function elapsed(
 const FILTERS = [
   { key: 'all', label: 'All' },
   { key: 'failed', label: 'Failed' },
+  { key: 'graphql', label: 'GraphQL' },
 ] as const;
 
 function NetworkTabBase({
@@ -291,15 +364,33 @@ function NetworkTabBase({
   const matches = (e: NetworkLogEntry): boolean =>
     query === '' ||
     e.url.toLowerCase().includes(query) ||
-    e.method.toLowerCase().includes(query);
+    e.method.toLowerCase().includes(query) ||
+    (e.graphql !== undefined &&
+      operationLabel(e.graphql).toLowerCase().includes(query));
   const finished = state.network
-    .filter((e) => filter === 'all' || isFailedRequest(e))
+    .filter(
+      (e) =>
+        filter === 'all' ||
+        (filter === 'failed' ? isFailedRequest(e) : isGraphql(e)),
+    )
     .filter(matches)
     .reverse();
   // Not finished at the shown moment, so neither failed nor counted as such.
   const waiting =
-    filter === 'all' ? pending.filter(matches).slice().reverse() : NO_PENDING;
+    filter === 'failed'
+      ? NO_PENDING
+      : pending
+          .filter((e) => filter === 'all' || isGraphql(e))
+          .filter(matches)
+          .reverse();
   const rows = [...waiting, ...finished];
+  const filters = FILTERS.filter(
+    (option) =>
+      option.key !== 'graphql' ||
+      filter === 'graphql' ||
+      state.network.some(isGraphql) ||
+      pending.some(isGraphql),
+  );
 
   const list = useScrollToNewest<NetworkLogEntry>(view, rows[0]?.id);
 
@@ -342,7 +433,7 @@ function NetworkTabBase({
       ListHeaderComponent={
         state.network.length === 0 && pending.length === 0 ? undefined : (
           <View style={styles.filterRow}>
-            {FILTERS.map((option) => (
+            {filters.map((option) => (
               <TouchableOpacity
                 key={option.key}
                 accessibilityRole="button"
@@ -378,7 +469,9 @@ function NetworkTabBase({
                   : 'No requests before this moment.'
             : filter === 'failed' && query === ''
               ? 'No failed requests.'
-              : 'No requests match this search.'}
+              : filter === 'graphql' && query === ''
+                ? 'No GraphQL requests.'
+                : 'No requests match this search.'}
         </Text>
       }
     />

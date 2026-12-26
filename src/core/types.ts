@@ -129,6 +129,23 @@ export type InspectorProblem =
     })
   | (InspectorProblemBase & { kind: 'slow-interaction'; latencyMs: number });
 
+/** What the Network tab recognised about a GraphQL request. */
+export interface NetworkGraphqlInfo {
+  type?: 'query' | 'mutation' | 'subscription';
+  name?: string;
+  /** First top-level field, for an operation without a name. */
+  field?: string;
+  /** Operations in the request; above 1 for a batch. */
+  count: number;
+  /** Persisted query sent by hash, without its text. */
+  persisted?: boolean;
+  /** Multipart file upload (native capture only). */
+  upload?: boolean;
+  /** Errors in the response, whatever the HTTP status. */
+  errors?: number;
+  errorCode?: string;
+}
+
 /** A single captured network request/response pair. */
 export interface NetworkLogEntry {
   id: string;
@@ -142,6 +159,7 @@ export interface NetworkLogEntry {
   responseBody?: unknown;
   requestHeaders?: Record<string, string>;
   responseHeaders?: Record<string, string>;
+  graphql?: NetworkGraphqlInfo;
 }
 
 /** A single captured app/state action (Redux, navigation, custom, …). */

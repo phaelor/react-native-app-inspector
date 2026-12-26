@@ -166,6 +166,200 @@ function safeDecode(text: string): string {
   }
 }
 
+/**
+ * Like {@link safeDecode}, but a bad escape costs only itself. A body cut at
+ * the size cap ends mid-escape (`%2`), and giving up on the whole value there
+ * would hide the JSON in it from redaction.
+ */
+function lenientDecode(text: string): string {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text.replace(/%[0-7][0-9a-f]|(?:%[89a-f][0-9a-f])+/gi, safeDecode);
+  }
+}
+
+const QUOTE = 34;
+const BACKSLASH = 92;
+const COLON = 58;
+
+/** Index just past the string opening at `start`, or -1 when it never closes. */
+function stringEnd(text: string, start: number): number {
+  for (let i = start + 1; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code === BACKSLASH) {
+      i++;
+    } else if (code === QUOTE) {
+      return i + 1;
+    }
+  }
+  return -1;
+}
+
+/** End of the JSON value starting at `start`; `text.length` when it is cut. */
+function jsonValueEnd(text: string, start: number): number {
+  const length = text.length;
+  const first = text.charCodeAt(start);
+  if (first === QUOTE) {
+    const end = stringEnd(text, start);
+    return end === -1 ? length : end;
+  }
+  if (first === 123 || first === 91) {
+    let depth = 0;
+    for (let i = start; i < length; i++) {
+      const code = text.charCodeAt(i);
+      if (code === QUOTE) {
+        const end = stringEnd(text, i);
+        if (end === -1) {
+          return length;
+        }
+        i = end - 1;
+      } else if (code === 123 || code === 91) {
+        depth++;
+      } else if ((code === 125 || code === 93) && --depth === 0) {
+        return i + 1;
+      }
+    }
+    return length;
+  }
+  let end = start;
+  while (end < length) {
+    const code = text.charCodeAt(end);
+    if (code <= 32 || code === 44 || code === 125 || code === 93) {
+      break;
+    }
+    end++;
+  }
+  return end;
+}
+
+const MAX_JSON_KEY_CHARS = 256;
+
+function isSecretJsonKey(text: string, start: number, end: number): boolean {
+  if (end - start > MAX_JSON_KEY_CHARS) {
+    return false;
+  }
+  const raw = text.slice(start + 1, end - 1);
+  if (!raw.includes('\\')) {
+    return isSecretKey(raw);
+  }
+  try {
+    return isSecretKey(JSON.parse(text.slice(start, end)) as string);
+  } catch {
+    return isSecretKey(raw);
+  }
+}
+
+// GraphQL servers also accept these as a JSON string instead of an object.
+const EMBEDDED_JSON_KEYS = ['variables', 'extensions'];
+const EMBEDDED_JSON_VALUE = /"(?:\s|\\[nrt])*[[{]/y;
+
+function isEmbeddedJson(
+  text: string,
+  start: number,
+  end: number,
+  valueStart: number,
+): boolean {
+  EMBEDDED_JSON_VALUE.lastIndex = valueStart;
+  return (
+    EMBEDDED_JSON_KEYS.includes(text.slice(start + 1, end - 1)) &&
+    EMBEDDED_JSON_VALUE.test(text)
+  );
+}
+
+/**
+ * Mask the values of secret keys in text that is JSON, or was cut or mangled
+ * on its way here. `JSON.parse` fails on a body the native layer cut at the
+ * size cap, and the regexes of {@link redactText} need a closing quote, so a
+ * value cut in the middle (`"password":"hun`) would otherwise reach the panel
+ * whole. One pass; the key's value is masked up to its end or the end of text.
+ * JSON inside a string is not looked into, so `variables` sent as one is
+ * masked whole.
+ */
+export function redactJsonText(text: string): string {
+  const length = text.length;
+  let out = '';
+  let copied = 0;
+  let i = 0;
+  while (i < length) {
+    if (text.charCodeAt(i) !== QUOTE) {
+      i++;
+      continue;
+    }
+    const end = stringEnd(text, i);
+    if (end === -1) {
+      break;
+    }
+    let colon = end;
+    while (colon < length && text.charCodeAt(colon) <= 32) {
+      colon++;
+    }
+    if (text.charCodeAt(colon) !== COLON) {
+      i = end;
+      continue;
+    }
+    let valueStart = colon + 1;
+    while (valueStart < length && text.charCodeAt(valueStart) <= 32) {
+      valueStart++;
+    }
+    if (
+      isSecretJsonKey(text, i, end) ||
+      isEmbeddedJson(text, i, end, valueStart)
+    ) {
+      const valueEnd = jsonValueEnd(text, valueStart);
+      out += `${text.slice(copied, valueStart)}"${REDACTED}"`;
+      copied = valueEnd;
+      i = valueEnd;
+    } else {
+      i = end;
+    }
+  }
+  return copied === 0 ? text : out + text.slice(copied);
+}
+
+const JSON_START = /^\s*[[{]/;
+
+/**
+ * Redact `variables` / `extensions` sent as a JSON string, in a request or in
+ * each request of a batch. `body` is a copy made by {@link redactValue}.
+ */
+function redactEmbeddedJson(body: unknown): unknown {
+  for (const request of Array.isArray(body) ? body : [body]) {
+    if (typeof request !== 'object' || request === null) {
+      continue;
+    }
+    const fields = request as Record<string, unknown>;
+    for (const key of EMBEDDED_JSON_KEYS) {
+      const value = fields[key];
+      if (typeof value === 'string' && JSON_START.test(value)) {
+        fields[key] = redactJsonText(value);
+      }
+    }
+  }
+  return body;
+}
+
+/**
+ * A form or query value that is JSON (`variables={"password":"…"}`) with its
+ * secrets masked, encoded as it came; unchanged when there is nothing to mask.
+ */
+function redactJsonParam(value: string): string {
+  const decoded = lenientDecode(value.replace(/\+/g, ' '));
+  if (!JSON_START.test(decoded)) {
+    return value;
+  }
+  const clean = redactJsonText(decoded);
+  if (clean === decoded) {
+    return value;
+  }
+  try {
+    return decoded === value ? clean : encodeURIComponent(clean);
+  } catch {
+    // A lone surrogate cannot be encoded.
+    return REDACTED;
+  }
+}
+
 /** Deepest redirect-in-a-redirect (`?next=…?return=…`) that is looked into. */
 const MAX_NESTED_URL_DEPTH = 3;
 
@@ -182,10 +376,15 @@ function redactPairs(params: string, depth: number): string {
       if (isSecretQueryKey(safeDecode(name))) {
         return `${name}=${REDACTED}`;
       }
+      const value = pair.slice(eq + 1);
+      // `?variables={"password":"…"}`: a GraphQL GET carries its variables here.
+      const cleanJson = redactJsonParam(value);
+      if (cleanJson !== value) {
+        return `${name}=${cleanJson}`;
+      }
+      const decoded = safeDecode(value);
       // `?next=https%3A%2F%2Fb.com%2Fcb%3Ftoken%3D…` carries a whole URL.
       if (depth < MAX_NESTED_URL_DEPTH) {
-        const value = pair.slice(eq + 1);
-        const decoded = safeDecode(value);
         if (decoded.includes('://')) {
           const clean = redactUrlAt(decoded, depth + 1);
           if (clean !== decoded) {
@@ -419,12 +618,153 @@ function redactFormBody(text: string): string {
         return pair;
       }
       const name = pair.slice(0, eq);
-      return isSecretKey(safeDecode(name)) ? `${name}=${REDACTED}` : pair;
+      return `${name}=${
+        isSecretKey(safeDecode(name))
+          ? REDACTED
+          : redactJsonParam(pair.slice(eq + 1))
+      }`;
     })
     .join('&');
 }
 
-const FORM_BODY = /^[^\s{[]+=[^\s]*$/;
+// Values may hold raw spaces: not every client encodes them.
+const FORM_BODY = /^[^\s<=]+=/;
+
+export interface MultipartPart {
+  /** The `name` of the Content-Disposition header, when it has one. */
+  name: string | undefined;
+  isFile: boolean;
+  value: string;
+}
+
+// RFC 2046 allows 70 characters; a part's headers are a few lines.
+const MAX_BOUNDARY_LINE = 74;
+const MAX_PART_HEADERS = 2048;
+
+// Parameter names are case-insensitive, and some clients leave out the quotes.
+const PART_NAME =
+  /[;\s]name\s{0,4}=\s{0,4}(?:"([^"]*)"|'([^']*)'|([^;\s"']+))/i;
+const PART_FILENAME = /[;\s]filename\*?\s{0,4}=/i;
+
+function partName(headers: string): string | undefined {
+  const match = PART_NAME.exec(headers);
+  return match?.[1] ?? match?.[2] ?? match?.[3];
+}
+
+/** Where the body starts after the blank line that ends the headers, or -1. */
+function partBodyStart(text: string, from: number): number {
+  const window = text.slice(from, from + MAX_PART_HEADERS);
+  const crlf = window.indexOf('\r\n\r\n');
+  const lf = window.indexOf('\n\n');
+  if (crlf === -1 && lf === -1) {
+    return -1;
+  }
+  return crlf !== -1 && (lf === -1 || crlf < lf)
+    ? from + crlf + 4
+    : from + lf + 2;
+}
+
+/**
+ * Rebuild a `multipart/form-data` body with each part's value passed through
+ * `map`; `null` when the text is not one. The body arrives without its
+ * Content-Type header, so the boundary is read from the first line. A body cut
+ * at the size cap ends mid-part and is handled the same way.
+ */
+export function mapMultipart(
+  text: string,
+  map: (part: MultipartPart) => string,
+): string | null {
+  // Line breaks may come before the first boundary.
+  const start = text.search(/[^\r\n]/);
+  if (!text.startsWith('--', start)) {
+    return null;
+  }
+  const firstEol = text.indexOf('\n', start);
+  if (firstEol < start + 3 || firstEol > start + MAX_BOUNDARY_LINE) {
+    return null;
+  }
+  if (
+    !text
+      .slice(firstEol, firstEol + MAX_PART_HEADERS)
+      .toLowerCase()
+      .includes('content-disposition:')
+  ) {
+    return null;
+  }
+  const boundary = text.slice(start, firstEol).replace(/\r$/, '');
+  const length = text.length;
+  let out = text.slice(0, start);
+  let pos = start;
+  let parts = 0;
+  while (pos < length) {
+    const lineEnd = text.indexOf('\n', pos);
+    if (
+      lineEnd === -1 ||
+      text.startsWith(`${boundary}--`, pos) ||
+      !text.startsWith(boundary, pos)
+    ) {
+      out += text.slice(pos);
+      break;
+    }
+    const bodyStart = partBodyStart(text, lineEnd + 1);
+    if (bodyStart === -1) {
+      out += text.slice(pos);
+      break;
+    }
+    const headers = text.slice(lineEnd + 1, bodyStart);
+    const next = text.startsWith(boundary, bodyStart)
+      ? bodyStart
+      : text.indexOf(`\n${boundary}`, bodyStart - 1) + 1;
+    const valueEnd = next > 0 ? next : length;
+    let value = text.slice(bodyStart, valueEnd);
+    let eol = '';
+    if (next > 0 && value.length > 0) {
+      eol = value.endsWith('\r\n') ? '\r\n' : '\n';
+      value = value.slice(0, -eol.length);
+    }
+    out += `${text.slice(pos, bodyStart)}${map({
+      name: partName(headers),
+      isFile: PART_FILENAME.test(headers),
+      value,
+    })}${eol}`;
+    parts++;
+    pos = valueEnd;
+  }
+  return parts > 0 ? out : null;
+}
+
+function redactFormField(part: MultipartPart): string {
+  if (part.name !== undefined && isSecretKey(part.name)) {
+    return REDACTED;
+  }
+  if (part.isFile) {
+    return '[file]';
+  }
+  if (!JSON_START.test(part.value)) {
+    return part.value;
+  }
+  try {
+    return JSON.stringify(
+      redactEmbeddedJson(redactValue(JSON.parse(part.value))),
+    );
+  } catch {
+    return redactJsonText(part.value);
+  }
+}
+
+/**
+ * Redact and cap text by scanning only the part that is kept: the JS path has
+ * no cap of its own. `redact` must cope with a value cut in the middle.
+ */
+function redactKept(
+  text: string,
+  maxBytes: number,
+  redact: (text: string) => string,
+): string {
+  return text.length > maxBytes
+    ? redact(text.slice(0, maxBytes)).slice(0, maxBytes) + TRUNCATED_SUFFIX
+    : truncate(redact(text), maxBytes);
+}
 
 /** Redact and size-cap one captured body. Empty bodies yield `undefined`. */
 export function sanitizeBody(
@@ -445,7 +785,7 @@ export function sanitizeBody(
     ) {
       return `[${name ?? 'binary'}]`;
     }
-    return capStructured(redactValue(body), maxBytes);
+    return capStructured(redactEmbeddedJson(redactValue(body)), maxBytes);
   }
 
   if (typeof body !== 'string') {
@@ -455,13 +795,21 @@ export function sanitizeBody(
   const text = body.trim();
   if (text.startsWith('{') || text.startsWith('[')) {
     try {
-      return capStructured(redactValue(JSON.parse(text)), maxBytes);
+      return capStructured(
+        redactEmbeddedJson(redactValue(JSON.parse(text))),
+        maxBytes,
+      );
     } catch {
-      // Not JSON after all — fall through to the raw-string path.
+      // Cut at the size cap by the native layer, or not JSON after all.
+      return redactKept(body, maxBytes, redactJsonText);
     }
   }
+  const form = mapMultipart(body, redactFormField);
+  if (form !== null) {
+    return truncate(form, maxBytes);
+  }
   if (FORM_BODY.test(text)) {
-    return truncate(redactFormBody(body), maxBytes);
+    return redactKept(body, maxBytes, redactFormBody);
   }
   return truncate(body, maxBytes);
 }

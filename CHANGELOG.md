@@ -39,6 +39,24 @@
   `PersistedSession.logs` holds the last 200 lines: `warn` and `error` with
   their text (redacted, 300 characters), `log`, `info` and `debug` as level,
   time and screen only.
+- **The Network tab names GraphQL operations.** A GraphQL request is titled
+  by its operation (`query GetCart`, `mutation Save +2` for a batch) instead
+  of the endpoint path, with a **GraphQL** filter, search by operation name
+  and a GraphQL section in the detail view. `NetworkLogEntry` has an optional
+  `graphql` (`NetworkGraphqlInfo`, exported as a type): type, name, first
+  field, operation count, `persisted`, `upload`, and the number of errors in
+  the response. JSON `POST` bodies, batches, persisted queries, `GET`
+  requests and, with native capture, multipart uploads are recognised.
+- **A GraphQL response with `errors` counts as a failed request.** The
+  Failed filter, the tab count and the status colour treat it like a 4xx,
+  although the HTTP status is 200. A persisted-query miss is not an error, and
+  a response over `maxBodyBytes` is not checked.
+- **The timeline and saved sessions name GraphQL operations.** A GraphQL
+  request shows on the timeline as `POST query GetCart`, as an error when the
+  response carries `errors` (native capture; the JS capture learns the body
+  too late for the timeline). The saved session keeps the operation (names
+  and counts only, no query, variables or error text) and drops the query
+  string of the saved URL.
 
 ### Changed
 
@@ -90,6 +108,13 @@
 - **The likely cause of a slow render no longer lists the enclosing
   component's render.** When both finished in the same millisecond, the
   outer render counted as a cause of the inner one.
+- **Cut request bodies, multipart forms and JSON in URLs are redacted.** A
+  JSON body the native layer cut at `maxBodyBytes` no longer parsed and was
+  shown whole, so a `"password":"hun` cut in the middle of a value reached
+  the panel. A `multipart/form-data` body was shown whole, with its secret
+  fields and file contents. A JSON value in a query parameter
+  (`?variables={"password":"…"}`) or a form field was not looked into, nor
+  were GraphQL `variables` sent as a JSON string. All of these are now masked.
 
 ## 0.3.1 — 2026-11-26
 

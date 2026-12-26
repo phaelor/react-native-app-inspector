@@ -19,6 +19,12 @@ import { StartupTracker } from '../modules/startup';
 import { Timeline, type NetworkEventInput } from '../modules/timeline';
 import { NetworkLogger } from '../modules/network';
 import {
+  annotate,
+  endpointOf,
+  operationLabel,
+  scanOperation,
+} from '../modules/network/graphql';
+import {
   DEFAULT_MAX_BODY_BYTES,
   redactHeaders,
   redactRecord,
@@ -387,8 +393,16 @@ class AppInspectorController {
       } else {
         this.networkLogger = new NetworkLogger({
           onEntry: (entry) => this.recordNetwork(entry),
-          onLateBody: (id, responseBody) =>
-            this.store.patchNetwork(id, { responseBody }),
+          onLateBody: (id, responseBody) => {
+            const known = this.store
+              .getState()
+              .network.find((entry) => entry.id === id);
+            const graphql = annotate(known?.graphql, responseBody);
+            this.store.patchNetwork(
+              id,
+              graphql ? { responseBody, graphql } : { responseBody },
+            );
+          },
           captureBodies: this.config.network.captureBodies,
           maxBodyBytes: this.config.network.maxBodyBytes,
           captureHeaders: this.config.network.captureHeaders,
@@ -678,16 +692,28 @@ class AppInspectorController {
   }
 
   /** Push a network entry into both the store buffer and the timeline. */
-  private recordNetwork(entry: NetworkLogEntry): void {
+  private recordNetwork(captured: NetworkLogEntry): void {
+    const graphql = this.config.network.captureBodies
+      ? annotate(scanOperation(captured), captured.responseBody)
+      : undefined;
+    const entry = graphql ? { ...captured, graphql } : captured;
     this.store.pushNetwork(entry);
-    this.timeline.trackNetwork({
-      method: entry.method,
-      url: entry.url,
-      status: entry.status,
-      durationMs: entry.durationMs ?? 0,
-    });
+    // The query string of a GraphQL GET is the operation and its variables.
+    const url = graphql ? endpointOf(entry.url) : entry.url;
+    this.timeline.trackNetwork(
+      {
+        method: entry.method,
+        url,
+        status: entry.status,
+        durationMs: entry.durationMs ?? 0,
+      },
+      graphql && {
+        label: operationLabel(graphql),
+        failed: (graphql.errors ?? 0) > 0,
+      },
+    );
     if (this.config.modules.slowScreens) {
-      this.screenMonitor.recordNetwork(entry.url, entry.durationMs ?? 0);
+      this.screenMonitor.recordNetwork(url, entry.durationMs ?? 0);
     }
   }
 
