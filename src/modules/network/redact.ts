@@ -146,7 +146,8 @@ export function redactHeaders(
     if (value === undefined || value === null) {
       continue;
     }
-    if (isSecretKey(name)) {
+    // Clients without header access send their token as a WebSocket subprotocol.
+    if (isSecretKey(name) || name.toLowerCase() === 'sec-websocket-protocol') {
       out[name] = REDACTED;
     } else if (URL_HEADERS.has(name.toLowerCase())) {
       out[name] = redactUrl(String(value));
@@ -363,20 +364,29 @@ function redactJsonParam(value: string): string {
 /** Deepest redirect-in-a-redirect (`?next=…?return=…`) that is looked into. */
 const MAX_NESTED_URL_DEPTH = 3;
 
-/** `a=1&token=x` with the values of secret names replaced. */
-function redactPairs(params: string, depth: number): string {
+/**
+ * `a=1&token=x` with the values of secret names replaced. `strict` (socket
+ * URLs) also judges values and bare parts by their shape, and takes `ticket`
+ * for a secret name.
+ */
+function redactPairs(params: string, depth: number, strict: boolean): string {
   return params
     .split('&')
     .map((pair) => {
       const eq = pair.indexOf('=');
       if (eq === -1) {
-        return pair;
+        return strict && isOpaqueSocketPart(pair) ? REDACTED : pair;
       }
       const name = pair.slice(0, eq);
-      if (isSecretQueryKey(safeDecode(name))) {
+      const key = safeDecode(name);
+      if (isSecretQueryKey(key) || (strict && normalizeKey(key) === 'ticket')) {
         return `${name}=${REDACTED}`;
       }
       const value = pair.slice(eq + 1);
+      // A padded bare token (`?dG9r…==`) splits at its own padding.
+      if (strict && /^=*$/.test(value) && isOpaqueSocketPart(name)) {
+        return REDACTED;
+      }
       // `?variables={"password":"…"}`: a GraphQL GET carries its variables here.
       const cleanJson = redactJsonParam(value);
       if (cleanJson !== value) {
@@ -386,13 +396,15 @@ function redactPairs(params: string, depth: number): string {
       // `?next=https%3A%2F%2Fb.com%2Fcb%3Ftoken%3D…` carries a whole URL.
       if (depth < MAX_NESTED_URL_DEPTH) {
         if (decoded.includes('://')) {
-          const clean = redactUrlAt(decoded, depth + 1);
+          const clean = redactUrlAt(decoded, depth + 1, strict);
           if (clean !== decoded) {
             return `${name}=${decoded === value ? clean : encodeURIComponent(clean)}`;
           }
         }
       }
-      return pair;
+      return strict && isOpaqueSocketPart(pair.slice(eq + 1))
+        ? `${name}=${REDACTED}`
+        : pair;
     })
     .join('&');
 }
@@ -401,18 +413,22 @@ function redactPairs(params: string, depth: number): string {
  * OAuth implicit flows put tokens in the fragment (`#access_token=…`) and
  * hash routers in a query behind it (`#/cb?token=…`).
  */
-function redactFragment(fragment: string, depth: number): string {
+function redactFragment(
+  fragment: string,
+  depth: number,
+  strict: boolean,
+): string {
   const queryStart = fragment.indexOf('?');
   return queryStart === -1
-    ? redactPairs(fragment, depth)
-    : `${fragment.slice(0, queryStart)}?${redactPairs(fragment.slice(queryStart + 1), depth)}`;
+    ? redactPairs(fragment, depth, strict)
+    : `${fragment.slice(0, queryStart)}?${redactPairs(fragment.slice(queryStart + 1), depth, strict)}`;
 }
 
 // The authority ends at the first `/`, `?` or `#`, so an `@` in a query or a
 // path (`?email=a@b.com`) is never mistaken for userinfo.
 const USERINFO = /^([a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/i;
 
-function redactUrlAt(url: string, depth: number): string {
+function redactUrlAt(url: string, depth: number, strict: boolean): string {
   const clean = url.replace(
     USERINFO,
     (_match, scheme: string) => `${scheme}${REDACTED}@`,
@@ -423,14 +439,14 @@ function redactUrlAt(url: string, depth: number): string {
   const target =
     queryStart === -1
       ? beforeHash
-      : `${beforeHash.slice(0, queryStart)}?${redactPairs(beforeHash.slice(queryStart + 1), depth)}`;
+      : `${beforeHash.slice(0, queryStart)}?${redactPairs(beforeHash.slice(queryStart + 1), depth, strict)}`;
   return hashStart === -1
     ? target
-    : `${target}#${redactFragment(clean.slice(hashStart + 1), depth)}`;
+    : `${target}#${redactFragment(clean.slice(hashStart + 1), depth, strict)}`;
 }
 
 export function redactUrl(url: string): string {
-  return redactUrlAt(url, 0);
+  return redactUrlAt(url, 0, false);
 }
 
 const UUID_SEGMENT =
@@ -452,7 +468,7 @@ function looksOpaque(segment: string): boolean {
 }
 
 /** Padding or `+` arrive percent-encoded (`…%3D%3D`), so test the decoded form too. */
-function isOpaqueSegment(segment: string): boolean {
+export function isOpaqueSegment(segment: string): boolean {
   if (JWT_SEGMENT.test(segment) || looksOpaque(segment)) {
     return true;
   }
@@ -461,13 +477,30 @@ function isOpaqueSegment(segment: string): boolean {
 }
 
 /**
+ * Socket credentials also come as base64 holding `/`, or as signed `a.b.c`,
+ * `id:secret` and `id~token` forms that no whole-segment pattern accepts.
+ */
+function isOpaqueSocketPart(part: string): boolean {
+  if (isOpaqueSegment(part)) {
+    return true;
+  }
+  const decoded = safeDecode(part);
+  return (
+    (decoded.includes('/') && isOpaqueSegment(decoded.split('/').join(''))) ||
+    decoded.split(/[.:~]/).some(isOpaqueSegment)
+  );
+}
+
+/**
  * {@link redactUrl} plus path segments that look like an opaque token (UUID,
  * hex, base64, long id with digits) replaced by `:id`. For data written to
  * disk, where a reset or magic-link token in the path has no business living.
- * The live Network tab keeps the real short ids.
+ * The live Network tab keeps the real short ids. `strict` is the wider reading
+ * used for socket URLs.
  */
-export function scrubPersistedUrl(url: string): string {
-  const redacted = redactUrl(url);
+export function scrubPersistedUrl(url: string, strict = false): string {
+  const redacted = redactUrlAt(url, 0, strict);
+  const isOpaque = strict ? isOpaqueSocketPart : isOpaqueSegment;
   const origin = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i.exec(redacted)?.[0] ?? '';
   const rest = redacted.slice(origin.length);
   const pathEnd = rest.search(/[?#]/);
@@ -475,7 +508,7 @@ export function scrubPersistedUrl(url: string): string {
   const tail = pathEnd === -1 ? '' : rest.slice(pathEnd);
   const scrubbed = path
     .split('/')
-    .map((segment) => (isOpaqueSegment(segment) ? ':id' : segment))
+    .map((segment) => (isOpaque(segment) ? ':id' : segment))
     .join('/');
   return `${origin}${scrubbed}${tail}`;
 }
@@ -844,13 +877,13 @@ const MAX_URL_CHARS = 4096;
 const UNREADABLE = '[unreadable]';
 
 /**
- * A URL, or a path, from outside the library: userinfo, secret query and
- * fragment values and opaque path segments are scrubbed. Never throws.
+ * A socket URL, or a URL a socket reported: userinfo, secret or opaque query
+ * and fragment values and opaque path segments are scrubbed. Never throws.
  */
 export function redactUrlLike(url: string): string {
   try {
     return truncate(
-      scrubPersistedUrl(url.slice(0, MAX_URL_CHARS + 1)),
+      scrubPersistedUrl(url.slice(0, MAX_URL_CHARS + 1), true),
       MAX_URL_CHARS,
     );
   } catch {

@@ -28,6 +28,7 @@ export function buildExport(session: ParsedSession): InspectorSnapshot {
     screens: session.screens?.slice() ?? [],
     logs: session.logs?.slice(),
     pushes: session.pushes?.slice(),
+    sockets: session.sockets?.slice(),
     exportedAt: Date.now(),
   };
 }

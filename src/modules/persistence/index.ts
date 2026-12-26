@@ -24,9 +24,9 @@ const LOAD_TIMEOUT_MS = 5000;
 const WRITE_TIMEOUT_MS = 10_000;
 const CHECKPOINT_FIRST_MS = 2000;
 const CHECKPOINT_MS = 30_000;
-// Performance samples change every second; on their own they are not worth a
-// write more often than this.
-const PERF_ONLY_WRITE_MS = 120_000;
+// Performance samples and socket counters change every second; on their own
+// they are not worth a write more often than this.
+const MINOR_WRITE_MS = 120_000;
 // Face ID, permission dialogs and the share sheet fire lifecycle saves in bursts.
 const LIFECYCLE_MIN_GAP_MS = 2000;
 const FAILURES_BEFORE_BACKOFF = 3;
@@ -43,6 +43,7 @@ interface Written {
   network: SessionInput['network'];
   logs: SessionInput['logs'];
   pushes: SessionInput['pushes'];
+  sockets: SessionInput['sockets'];
   startup: SessionInput['startup'];
   device: SessionInput['device'];
   performance: SessionInput['performance'];
@@ -54,6 +55,7 @@ function coverage(input: SessionInput): Written {
     network: input.network,
     logs: input.logs,
     pushes: input.pushes,
+    sockets: input.sockets,
     startup: input.startup,
     device: input.device,
     performance: input.performance,
@@ -66,6 +68,8 @@ function sameContent(a: Written, b: Written): boolean {
     a.network === b.network &&
     a.logs === b.logs &&
     a.pushes === b.pushes &&
+    // Traffic only moves counters; a new state also writes a timeline row.
+    a.sockets?.length === b.sockets?.length &&
     a.startup === b.startup &&
     a.device === b.device
   );
@@ -333,11 +337,10 @@ export class SessionPersistence {
     }
     const current = coverage(input);
     const changed = !this.written || !sameContent(this.written, current);
-    const perfChanged = this.written?.performance !== current.performance;
-    if (
-      changed ||
-      (perfChanged && now - this.lastWriteAt >= PERF_ONLY_WRITE_MS)
-    ) {
+    const minorChange =
+      this.written?.performance !== current.performance ||
+      this.written?.sockets !== current.sockets;
+    if (changed || (minorChange && now - this.lastWriteAt >= MINOR_WRITE_MS)) {
       void this.save('checkpoint');
     }
   }

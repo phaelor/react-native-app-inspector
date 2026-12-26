@@ -31,12 +31,18 @@ import {
   redactHeaders,
   redactRecord,
   redactUrl,
+  redactUrlLike,
   sanitizeBody,
 } from '../modules/network/redact';
 import { ActionLogger } from '../modules/actions';
 import { ErrorTracker } from '../modules/errors';
 import { ConsoleLogger } from '../modules/console';
 import { PushLogger } from '../modules/push';
+import {
+  SocketLogger,
+  type SocketEnvironment,
+  type SocketLifecycle,
+} from '../modules/websocket';
 import {
   SessionPersistence,
   toPersistedSession,
@@ -71,6 +77,18 @@ const PUSH_LABELS: Record<PushLogEntry['event'], string> = {
   opened: 'Push opened',
   dismissed: 'Push dismissed',
 };
+
+/** Header names and values are case-insensitive; a 101 answers only an upgrade. */
+function isUpgrade({ status, requestHeaders }: NativeNetworkEvent): boolean {
+  return (
+    status === 101 ||
+    Object.entries(requestHeaders ?? {}).some(
+      ([name, value]) =>
+        name.toLowerCase() === 'upgrade' &&
+        String(value).toLowerCase() === 'websocket',
+    )
+  );
+}
 
 /** Detect an FPS drop on either the JS or UI thread between two samples. */
 function detectFpsDrop(
@@ -227,6 +245,7 @@ class AppInspectorController {
       // inspectable after relaunch.
       if (entry.fatal) {
         this.consoleLogger.flush();
+        this.socketLogger.flush();
         void this.save('fatal');
       }
     },
@@ -253,8 +272,15 @@ class AppInspectorController {
     getAppState: () =>
       this.lastAppState === 'active' ? 'foreground' : undefined,
   });
+  private readonly socketLogger = new SocketLogger({
+    onEntries: (sockets) => this.store.setSockets(sockets),
+    onLifecycle: (kind, url) => this.recordSocketLifecycle(kind, url),
+  });
+  private socketEnvironment: SocketEnvironment | null = null;
+  private socketCaptureFailed = false;
   private readonly appStateListeners = new Set<(state: string) => void>();
   private unsubscribeLogsFlush: (() => void) | null = null;
+  private unsubscribeSocketsFlush: (() => void) | null = null;
 
   /** Register the native metrics bridge (called from the package entry point). */
   setNativeMetricsProvider(provider: NativeMetricsProvider | null): void {
@@ -267,6 +293,11 @@ class AppInspectorController {
    */
   setDeviceInfoProvider(provider: (() => DeviceInfoSnapshot) | null): void {
     this.deviceInfoProvider = provider;
+  }
+
+  /** @internal Where `WebSocket` comes from (wired by the package entry point). */
+  setSocketEnvironment(environment: SocketEnvironment | null): void {
+    this.socketEnvironment = environment;
   }
 
   /**
@@ -338,6 +369,7 @@ class AppInspectorController {
       events: state.timeline,
       performance: modules.performance ? state.performance : undefined,
       network: modules.network ? state.network : undefined,
+      sockets: modules.network ? state.sockets : undefined,
       logs: modules.logs ? state.logs : undefined,
       pushes: state.pushes,
       screens: modules.slowScreens ? state.screens : undefined,
@@ -402,7 +434,10 @@ class AppInspectorController {
             this.recordNetwork({
               id: uid('net'),
               method: event.method,
-              url: redactUrl(event.url),
+              // A WebSocket handshake carries its token as a socket URL does.
+              url: isUpgrade(event)
+                ? redactUrlLike(event.url)
+                : redactUrl(event.url),
               status: event.status > 0 ? event.status : undefined,
               startedAt: event.startedAt,
               durationMs: event.durationMs,
@@ -436,6 +471,10 @@ class AppInspectorController {
         });
         this.networkLogger.start();
       }
+    }
+
+    if (this.config.modules.network) {
+      this.startSocketCapture();
     }
 
     if (this.config.modules.errors) {
@@ -477,6 +516,30 @@ class AppInspectorController {
       });
       this.perf.start();
     }
+  }
+
+  private startSocketCapture(): void {
+    if (!this.socketEnvironment) {
+      return;
+    }
+    this.socketCaptureFailed = !this.socketLogger.start(
+      this.socketEnvironment,
+      this.config.network.captureBodies,
+    );
+    this.unsubscribeSocketsFlush = this.subscribeAppState((state) => {
+      if (state !== 'active') {
+        this.socketLogger.flush();
+      }
+    });
+  }
+
+  private recordSocketLifecycle(kind: SocketLifecycle, url: string): void {
+    this.timeline.add({
+      type: 'network',
+      label: `WS:${kind} ${url}`,
+      severity: kind === 'error' ? 'error' : 'info',
+      data: { url },
+    });
   }
 
   /** Store a sample and raise timeline events for FPS drops / memory jumps. */
@@ -582,6 +645,10 @@ class AppInspectorController {
     this.unsubscribeLogsFlush?.();
     this.unsubscribeLogsFlush = null;
     this.consoleLogger.stop();
+    this.unsubscribeSocketsFlush?.();
+    this.unsubscribeSocketsFlush = null;
+    this.socketLogger.stop();
+    this.socketCaptureFailed = false;
     void this.save('stop');
     this.persistence?.stopCheckpoints();
     this.lastAppState = null;
@@ -801,6 +868,7 @@ class AppInspectorController {
       screens: [...state.screens],
       logs: [...(state.logs ?? [])],
       pushes: [...(state.pushes ?? [])],
+      sockets: [...(state.sockets ?? [])],
       exportedAt: Date.now(),
     };
   }
@@ -816,6 +884,17 @@ class AppInspectorController {
     return this.running && this.config.modules.logs === true;
   }
 
+  /** @internal Empties the socket list only. */
+  clearSockets(): void {
+    this.socketLogger.clear();
+    this.store.clearSockets();
+  }
+
+  /** @internal Whether `WebSocket` capture was wanted and could not be installed. */
+  socketCaptureUnavailable(): boolean {
+    return this.socketCaptureFailed;
+  }
+
   /** Clear all captured buffers. */
   clear(): void {
     this.timeline.clear();
@@ -823,6 +902,7 @@ class AppInspectorController {
     this.screenMonitor.clear();
     this.interactionTracker.clear();
     this.consoleLogger.clear();
+    this.socketLogger.clear();
     this.store.clear();
     this.previousPublic = null;
     void this.persistence?.remove();

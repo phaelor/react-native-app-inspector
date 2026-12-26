@@ -6,6 +6,7 @@ import type {
   PushLogEntry,
   ScreenProblem,
   ScreenProfile,
+  SocketLogEntry,
   StartupMark,
   StartupTimings,
   TimelineEvent,
@@ -44,7 +45,8 @@ function isReason(value: unknown): value is PersistReason {
 /**
  * A persisted session. A 0.3.x save has only the first four fields; a version
  * 2 save adds the rest. Network entries hold method, URL, status and timing
- * only: bodies and headers are never saved.
+ * only: bodies and headers are never saved. Socket rows are connection
+ * metadata: frames are never saved.
  */
 export interface PersistedSession {
   savedAt: number;
@@ -57,6 +59,7 @@ export interface PersistedSession {
   network?: NetworkLogEntry[];
   logs?: ConsoleLogEntry[];
   pushes?: PushLogEntry[];
+  sockets?: SocketLogEntry[];
   screens?: ScreenProfile[];
   device?: DeviceInfoSnapshot;
   startup?: StartupTimings;
@@ -78,6 +81,7 @@ export interface ParsedSession {
   network?: NetworkLogEntry[];
   logs?: ConsoleLogEntry[];
   pushes?: PushLogEntry[];
+  sockets?: SocketLogEntry[];
   screens?: ScreenProfile[];
   device?: DeviceInfoSnapshot;
   startup?: StartupTimings;
@@ -92,6 +96,7 @@ export interface SessionInput {
   network?: readonly NetworkLogEntry[];
   logs?: readonly ConsoleLogEntry[];
   pushes?: readonly PushLogEntry[];
+  sockets?: readonly SocketLogEntry[];
   screens?: readonly ScreenProfile[];
   startup?: StartupTimings;
   device?: DeviceInfoSnapshot | null;
@@ -103,7 +108,8 @@ export function isEmptySession(input: SessionInput): boolean {
     !input.performance?.length &&
     !input.network?.length &&
     !input.logs?.length &&
-    !input.pushes?.length
+    !input.pushes?.length &&
+    !input.sockets?.length
   );
 }
 
@@ -544,6 +550,7 @@ export function parseSession(raw: string): ParsedSession | null {
   parsed.network = parseList(TRACKS.network, value.network);
   parsed.logs = parseList(TRACKS.logs, value.logs);
   parsed.pushes = parseList(TRACKS.pushes, value.pushes);
+  parsed.sockets = parseList(TRACKS.sockets, value.sockets);
   parsed.screens = parseFixed(value.screens, SCREENS_CAP, sanitizeScreen);
   parsed.startup = sanitizeStartup(value.startup) ?? undefined;
   parsed.device = sanitizeDevice(value.device) ?? undefined;
@@ -572,6 +579,7 @@ export function toPersistedSession(parsed: ParsedSession): PersistedSession {
     network: parsed.network?.slice(),
     logs: parsed.logs?.slice(),
     pushes: parsed.pushes?.slice(),
+    sockets: parsed.sockets?.slice(),
     screens: parsed.screens?.slice(),
     device: parsed.device,
     startup: parsed.startup,

@@ -17,6 +17,10 @@ export interface HeldList<T> {
   listRef: RefObject<FlatList<T> | null>;
   onScroll: (event: NativeSyntheticEvent<NativeScrollEvent>) => void;
   jumpToTop: () => void;
+  /** Freeze at the top too: a row was opened for reading. */
+  pin: () => void;
+  /** Undo `pin`, unless the user has scrolled away since. */
+  unpin: () => void;
   /** Follow the newest rows again: the list was emptied or unmounted. */
   release: () => void;
 }
@@ -24,16 +28,19 @@ export interface HeldList<T> {
 /**
  * For a newest-first list: once scrolled away from the top, new rows stop
  * shifting the content and are only counted until the user returns. A change
- * of `scope` (filter, search) drops the freeze.
+ * of `scope` (filter, search) drops the freeze. `headerHeight` is what the
+ * list shows above its first row.
  */
 export function useHeldList<T>(
   items: readonly T[],
   keyOf: (item: T) => string,
   scope: string,
+  headerHeight = 0,
 ): HeldList<T> {
   const [held, setHeld] = useState<{
     scope: string;
     items: readonly T[];
+    pinned: boolean;
   } | null>(null);
   const latest = useRef(items);
   latest.current = items;
@@ -43,14 +50,31 @@ export function useHeldList<T>(
 
   const onScroll = useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
-      const away = event.nativeEvent.contentOffset.y > HOLD_OFFSET;
+      const away =
+        event.nativeEvent.contentOffset.y > headerHeight + HOLD_OFFSET;
       if (away && !holding) {
-        setHeld({ scope, items: latest.current });
-      } else if (!away && held) {
+        // An empty snapshot would hide every row that comes next.
+        if (latest.current.length > 0) {
+          setHeld({ scope, items: latest.current, pinned: false });
+        }
+      } else if (away && holding?.pinned) {
+        setHeld({ ...holding, pinned: false });
+      } else if (!away && held && !holding?.pinned) {
         setHeld(null);
       }
     },
-    [holding, held, scope],
+    [holding, held, scope, headerHeight],
+  );
+
+  const pin = useCallback(() => {
+    if (!holding) {
+      setHeld({ scope, items: latest.current, pinned: true });
+    }
+  }, [holding, scope]);
+
+  const unpin = useCallback(
+    () => setHeld((current) => (current?.pinned ? null : current)),
+    [],
   );
 
   const jumpToTop = useCallback(() => {
@@ -74,6 +98,8 @@ export function useHeldList<T>(
     listRef,
     onScroll,
     jumpToTop,
+    pin,
+    unpin,
     release,
   };
 }

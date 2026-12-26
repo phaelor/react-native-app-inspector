@@ -17,6 +17,7 @@ import {
 import type {
   NetworkLogEntry,
   PerformanceSample,
+  SocketLogEntry,
   TimelineEvent,
 } from '../src/core/types';
 import {
@@ -86,6 +87,7 @@ function data(patch: Partial<TrackData> = {}): TrackData {
     network: [],
     logs: [],
     pushes: [],
+    sockets: [],
     ...patch,
   };
 }
@@ -101,6 +103,7 @@ describe('stateAt: empty and absent', () => {
       network: [],
       logs: [],
       pushes: [],
+      sockets: [],
     });
     expect(result.inFlightIds.size).toBe(0);
     expect(result.screen).toBeNull();
@@ -533,6 +536,7 @@ describe('sessionSource', () => {
       network: false,
       logs: false,
       pushes: false,
+      sockets: false,
       screens: false,
       startup: false,
       device: false,
@@ -583,6 +587,7 @@ describe('sessionSource', () => {
       network: true,
       logs: true,
       pushes: true,
+      sockets: true,
       screens: true,
       startup: true,
       device: false,
@@ -638,6 +643,7 @@ describe('sessionSource', () => {
       network: true,
       logs: false,
       pushes: false,
+      sockets: false,
       screens: true,
       startup: true,
       device: true,
@@ -993,5 +999,45 @@ describe('purity', () => {
       jest.doMock('react', refuse('react'));
       expect(() => require('../src/core/stateAt')).not.toThrow();
     });
+  });
+});
+
+describe('stateAt: sockets', () => {
+  const socket = (patch: Partial<SocketLogEntry>): SocketLogEntry => ({
+    id: 'a',
+    seq: 1,
+    url: 'wss://api.example.com/live',
+    state: 'closed',
+    firstSeenAt: 100,
+    openedAt: 100,
+    closedAt: 500,
+    closeCode: 1000,
+    sentCount: 2,
+    receivedCount: 0,
+    sentBytes: 2,
+    receivedBytes: 0,
+    dropped: 0,
+    frames: [],
+    ...patch,
+  });
+  const source = data({
+    sockets: [
+      socket({}),
+      socket({ id: 'b', openedAt: undefined, firstSeenAt: 400 }),
+    ],
+  });
+  const at = (t: number) => stateAt(t, source).state.sockets ?? [];
+
+  it('joins a connection at its start and reopens one closed later', () => {
+    expect(at(99)).toEqual([]);
+    expect(ids(at(300))).toEqual(['a']);
+    expect(at(300)[0]).toMatchObject({ state: 'open' });
+    expect(at(300)[0]).not.toHaveProperty('closeCode');
+    expect(ids(at(450))).toEqual(['a', 'b']);
+  });
+
+  it('keeps the list identity while nothing changes', () => {
+    expect(at(200)).toBe(at(300));
+    expect(at(500)).toBe(source.sockets);
   });
 });

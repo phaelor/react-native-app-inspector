@@ -5,6 +5,7 @@ import type {
   NetworkLogEntry,
   PerformanceSample,
   PushLogEntry,
+  SocketLogEntry,
   TimelineEvent,
   TimelineEventType,
   TimelineSeverity,
@@ -21,9 +22,10 @@ import {
 } from '../modules/network/redact';
 import { toPushAppState, toPushEvent } from '../modules/push';
 import { cleanText, savedDataKeys } from '../modules/push/redact';
+import { scrubReason } from '../modules/websocket/frameText';
 
 export type TrackKey =
-  'timeline' | 'performance' | 'network' | 'logs' | 'pushes';
+  'timeline' | 'performance' | 'network' | 'logs' | 'pushes' | 'sockets';
 
 /** The entries of every track, in insertion order. */
 export type TrackData = {
@@ -32,12 +34,13 @@ export type TrackData = {
   network: NetworkLogEntry[];
   logs: ConsoleLogEntry[];
   pushes: PushLogEntry[];
+  sockets: SocketLogEntry[];
 };
 
 export interface TrackSpec<T> {
   key: TrackKey;
   /** Top-level array in the saved session. */
-  field: 'events' | 'performance' | 'network' | 'logs' | 'pushes';
+  field: 'events' | 'performance' | 'network' | 'logs' | 'pushes' | 'sockets';
   /** Start of the entry, epoch ms. */
   time(entry: T): number;
   /** When the entry joins the record, epoch ms: its end for a span. */
@@ -468,6 +471,66 @@ function sanitizePush(raw: unknown): PushLogEntry | null {
   return entry;
 }
 
+const MAX_SOCKET_URL = 300;
+const MAX_SOCKET_REASON = 120;
+
+function isSocketState(value: unknown): value is SocketLogEntry['state'] {
+  return value === 'open' || value === 'closed' || value === 'error';
+}
+
+/** Metadata only: frames and their previews are never written to disk. */
+function sanitizeSocket(raw: unknown): SocketLogEntry | null {
+  if (
+    !isRecord(raw) ||
+    typeof raw.id !== 'string' ||
+    !isFiniteNumber(raw.seq) ||
+    typeof raw.url !== 'string' ||
+    !isSocketState(raw.state) ||
+    !isFiniteNumber(raw.firstSeenAt) ||
+    !isFiniteNumber(raw.sentCount) ||
+    !isFiniteNumber(raw.receivedCount) ||
+    !isFiniteNumber(raw.sentBytes) ||
+    !isFiniteNumber(raw.receivedBytes)
+  ) {
+    return null;
+  }
+  const url = scrubPersistedUrl(raw.url.slice(0, MAX_URL_CHARS));
+  const entry: SocketLogEntry = {
+    id: raw.id.slice(0, 64),
+    seq: raw.seq,
+    url: (url.split(/[?#]/)[0] ?? '').slice(0, MAX_SOCKET_URL),
+    state: raw.state,
+    firstSeenAt: raw.firstSeenAt,
+    sentCount: raw.sentCount,
+    receivedCount: raw.receivedCount,
+    sentBytes: raw.sentBytes,
+    receivedBytes: raw.receivedBytes,
+    dropped: raw.sentCount + raw.receivedCount,
+    frames: [],
+  };
+  if (isFiniteNumber(raw.openedAt)) {
+    entry.openedAt = raw.openedAt;
+  }
+  if (isFiniteNumber(raw.closedAt)) {
+    entry.closedAt = raw.closedAt;
+  }
+  if (isFiniteNumber(raw.closeCode)) {
+    entry.closeCode = raw.closeCode;
+  }
+  if (typeof raw.closeReason === 'string') {
+    entry.closeReason = scrubReason(raw.closeReason).slice(
+      0,
+      MAX_SOCKET_REASON,
+    );
+  }
+  return entry;
+}
+
+/** Escaping can multiply a URL or reason made of quotes or control characters. */
+function shrinkSocket(entry: SocketLogEntry): SocketLogEntry {
+  return { ...entry, url: entry.url.slice(0, 100), closeReason: undefined };
+}
+
 const timeline = defineTrack<TimelineEvent>({
   key: 'timeline',
   field: 'events',
@@ -527,13 +590,29 @@ const pushes = defineTrack<PushLogEntry>({
   shrink: (entry) => ({ ...entry, dataKeys: [] }),
 });
 
+const socketStart = (entry: SocketLogEntry): number =>
+  entry.openedAt ?? entry.firstSeenAt;
+
+const sockets = defineTrack<SocketLogEntry>({
+  key: 'sockets',
+  field: 'sockets',
+  time: socketStart,
+  // A connection is on record from its start; `socketsAsOf` undoes the rest.
+  end: socketStart,
+  cap: 20,
+  maxEntryChars: 1024,
+  weight: 1,
+  sanitize: sanitizeSocket,
+  shrink: shrinkSocket,
+});
+
 /**
  * Every buffer that is saved and replayed. A new buffer is one row here and
  * one optional top-level array in the saved session. The screen profiles,
  * startup marks and device snapshot are fixed-budget slices of the saved
  * session, not tracks.
  */
-export const TRACKS = { timeline, performance, network, logs, pushes };
+export const TRACKS = { timeline, performance, network, logs, pushes, sockets };
 
 /** The same rows as a list, for code that treats every track alike. */
 export const TRACK_LIST: ReadonlyArray<Track<unknown>> = [
@@ -542,4 +621,5 @@ export const TRACK_LIST: ReadonlyArray<Track<unknown>> = [
   network,
   logs,
   pushes,
+  sockets,
 ];

@@ -3,11 +3,16 @@
 // This file also wires the react-native-dependent pieces (native metrics,
 // device info) into the controller, which keeps `core` runtime-free.
 
+import { TurboModuleRegistry, type TurboModule } from 'react-native';
 import { AppInspector } from './core';
 import { NativeMetricsModule } from './native';
 import { withoutConsoleCapture } from './modules/console';
 import { getDeviceInfo } from './modules/deviceInfo';
 import { installCommitHook } from './ui/commitHook';
+
+interface SourceCodeModule extends TurboModule {
+  getConstants(): { scriptURL?: string };
+}
 
 installCommitHook(
   globalThis as unknown as Record<string, unknown>,
@@ -21,6 +26,18 @@ installCommitHook(
 
 AppInspector.setNativeMetricsProvider(NativeMetricsModule);
 AppInspector.setDeviceInfoProvider(getDeviceInfo);
+AppInspector.setSocketEnvironment({
+  // Both read at start(): `WebSocket` is a lazy polyfill a disabled inspector
+  // must not evaluate.
+  getWebSocket: () => (globalThis as { WebSocket?: unknown }).WebSocket,
+  getDevContext: () => ({
+    scriptUrl:
+      TurboModuleRegistry.get<SourceCodeModule>('SourceCode')?.getConstants()
+        .scriptURL,
+    devToolsPort: (globalThis as { __REACT_DEVTOOLS_PORT__?: unknown })
+      .__REACT_DEVTOOLS_PORT__,
+  }),
+});
 AppInspector.setClipboardProvider({
   // Lazy so RN's deprecation warning fires only if the fallback is used;
   // hosts silence it by passing `clipboard` to configure().
@@ -96,6 +113,8 @@ export type {
   InspectorSnapshot,
   NetworkLogEntry,
   NetworkGraphqlInfo,
+  SocketLogEntry,
+  SocketFrame,
   ActionLogEntry,
   ConsoleLevel,
   ConsoleLogEntry,

@@ -446,6 +446,42 @@ export interface PushLogEntry {
   truncated: boolean;
 }
 
+/** One WebSocket message. Text is redacted and capped; binary is size only. */
+export interface SocketFrame {
+  /** Position within its connection, from 1; a gap means frames were not kept. */
+  seq: number;
+  /** Epoch milliseconds. */
+  timestamp: number;
+  direction: 'in' | 'out';
+  kind: 'text' | 'binary';
+  bytes: number;
+  preview?: string;
+  /** Set instead of `preview` on an authentication frame: its type or event name, or `''`. */
+  auth?: string;
+}
+
+/** One WebSocket connection. */
+export interface SocketLogEntry {
+  id: string;
+  /** Order in which connections were first seen. */
+  seq: number;
+  url: string;
+  state: 'open' | 'closed' | 'error';
+  /** Epoch ms of the first event or send seen: a connection picked up late, or one that never opened, has no `openedAt`. */
+  firstSeenAt: number;
+  openedAt?: number;
+  closedAt?: number;
+  closeCode?: number;
+  closeReason?: string;
+  sentCount: number;
+  receivedCount: number;
+  sentBytes: number;
+  receivedBytes: number;
+  /** Frames no longer in `frames`; the counts and byte totals still include them. */
+  dropped: number;
+  frames: SocketFrame[];
+}
+
 /** Aggregated state suitable for export/sharing. */
 export interface InspectorSnapshot {
   network: NetworkLogEntry[];
@@ -458,6 +494,7 @@ export interface InspectorSnapshot {
   screens: ScreenProfile[];
   logs?: ConsoleLogEntry[];
   pushes?: PushLogEntry[];
+  sockets?: SocketLogEntry[];
   /** Epoch milliseconds when the snapshot was produced. */
   exportedAt: number;
 }

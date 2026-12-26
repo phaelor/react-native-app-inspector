@@ -704,6 +704,51 @@ export function makePanelStyles(t: Theme) {
       fontSize: 12,
       fontWeight: '700',
     },
+
+    // Network segments and sockets
+    segmentRow: {
+      flexDirection: 'row',
+      backgroundColor: t.surface,
+      borderRadius: 10,
+      padding: 2,
+      marginBottom: 4,
+    },
+    segment: {
+      flex: 1,
+      minHeight: 32,
+      borderRadius: 8,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    segmentActive: {
+      backgroundColor: t.accentSoft,
+    },
+    segmentText: {
+      color: t.muted,
+      fontSize: 12,
+      fontWeight: '600',
+    },
+    segmentTextActive: {
+      color: t.accent,
+    },
+    socketState: {
+      fontSize: 11,
+      fontWeight: '700',
+      minWidth: 46,
+    },
+    frameDirection: {
+      color: t.muted,
+      fontSize: 11,
+      fontWeight: '700',
+      minWidth: 72,
+      paddingTop: 2,
+    },
+    frameGap: {
+      color: t.muted,
+      fontSize: 11,
+      textAlign: 'center',
+      paddingVertical: 6,
+    },
     valueEditor: {
       backgroundColor: t.surface,
       borderRadius: 8,

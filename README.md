@@ -57,7 +57,7 @@ badge** floats over the app, and tapping it opens the panel.
 | Tab | What it shows |
 |---|---|
 | **Timeline** | Time-ordered log of actions, navigation, renders, network, FPS drops, memory and errors. Tap an FPS drop → **cause correlation** tells you what likely caused it. |
-| **Network** | Every request with method, status, duration, **bodies and headers**, and a copyable cURL. Captured **natively** (NSURLProtocol / OkHttp interceptor) when the native module is installed, XHR patch otherwise. Secrets are [redacted](#network-capture). |
+| **Network** | Every request with method, status, duration, **bodies and headers**, and a copyable cURL. Captured **natively** (NSURLProtocol / OkHttp interceptor) when the native module is installed, XHR patch otherwise. Secrets are [redacted](#network-capture). [WebSocket connections and frames](#websockets) have their own segment. |
 | **Logs** | Every `console.log` / `info` / `debug` / `warn` / `error`, newest first, with level filter and search. Tap a line for the full message and a copy button. Warnings and errors count on the tab. |
 | **Taps** | Tap→response latency for **every pressable**, automatically — labels from `testID` / text, timing from the native touch timestamp to the next presented frame. RAIL-coded: <100 ms good, >300 ms sluggish. |
 | **Perf** | Live JS & UI-thread FPS, CPU, RSS memory, JS heap, jank — plus per-component render stats (count, avg, worst) in development builds. |
@@ -160,6 +160,34 @@ than `maxBodyBytes` is not recognised, and the JS capture cannot see inside a
 iOS that also takes a captured part that is valid UTF-8: a photo within the
 first `maxBodyBytes` hides the whole body, and the request keeps its path as
 the title.
+
+### WebSockets
+
+**Network → Sockets** lists every WebSocket connection: state, open and close
+time, close code and reason, sent and received counts and bytes. Tap one for
+its frames, newest first. Opening, closing and failing also go on the Timeline.
+It is captured in JS by wrapping `WebSocket.prototype.send` and
+`dispatchEvent` while `modules.network` is on, with or without the native
+module.
+
+- **Late adoption.** A connection opened before the inspector started, or
+  still open after **Clear session**, appears with its next frame or event and
+  has no opening time. Metro and React DevTools sockets are not listed.
+- **Bounded.** 50 connections and 1,000 frames in all. A connection keeps its
+  first 20 frames and the latest 180, at most 64 new ones per 250 ms. Text is
+  cut to 1,024 characters, and binary frames are kept by size only. The counts
+  and byte totals include the frames that were not kept.
+- **Redacted.** In the URL, userinfo and secret query values are replaced,
+  token-like path segments become `:id` and the fragment is dropped. The first
+  text frame in each direction and frames that look like authentication are
+  shown by size only; other text is scrubbed of secret keys and tokens. As
+  with console lines, a secret in free text can get through.
+- **Frames are never saved** to storage; a shared export does include their
+  redacted previews. The saved session keeps the last 20 connections as
+  metadata: URL without its query, state, times, counts, bytes, close code and
+  reason (120 characters).
+- If the app's `WebSocket` cannot be wrapped, nothing is patched and
+  **Settings** says so.
 
 ## Console logs
 
@@ -468,6 +496,7 @@ previous?.events;   // timeline
 previous?.performance; previous?.network; previous?.screens;
 previous?.logs;     // last 200 console lines, text only for warn / error
 previous?.pushes;   // last 50 notifications, without title, body or data
+previous?.sockets;  // last 20 WebSocket connections, never their frames
 previous?.device; previous?.startup;
 ```
 
@@ -637,8 +666,8 @@ npm run typecheck && npm run lint && npm test
 src/
   core/        controller, observable store, shared types (no react-native)
   modules/     timeline, performance, screens, render, startup, network,
-               actions, errors, interactions, taps, navigation, storage,
-               persistence, push, deviceInfo
+               websocket, actions, errors, interactions, taps, navigation,
+               storage, persistence, push, deviceInfo
   native/      bridge to the iOS/Android native module
   ui/          badge, modal, tabs
   export/      snapshot + serialization

@@ -7,6 +7,7 @@ import type {
   PushLogEntry,
   RenderStat,
   ScreenProfile,
+  SocketLogEntry,
   StartupTimings,
   TimelineEvent,
 } from './types';
@@ -23,6 +24,7 @@ export interface InspectorState {
   screens: ScreenProfile[];
   logs?: ConsoleLogEntry[];
   pushes?: PushLogEntry[];
+  sockets?: SocketLogEntry[];
 }
 
 type Listener = (state: InspectorState) => void;
@@ -41,6 +43,7 @@ function emptyState(): InspectorState {
     screens: [],
     logs: [],
     pushes: [],
+    sockets: [],
   };
 }
 
@@ -137,6 +140,15 @@ export class InspectorStore {
       pushes: merged.length > cap ? merged.slice(merged.length - cap) : merged,
     };
     this.emit();
+  }
+
+  setSockets(sockets: SocketLogEntry[]): void {
+    this.state = { ...this.state, sockets };
+    this.emit();
+  }
+
+  clearSockets(): void {
+    this.setSockets([]);
   }
 
   setRenders(renders: RenderStat[]): void {

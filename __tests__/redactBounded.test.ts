@@ -215,6 +215,14 @@ describe('redactUrlLike', () => {
       'https://a.example.com/users/42/posts',
       'https://a.example.com/users/42/posts',
     ],
+    [
+      'wss://tok3nValue@ws.example.com/live',
+      'wss://[redacted]@ws.example.com/live',
+    ],
+    [
+      'ws://10.0.0.2:9000/live/AbCdEfGhIjKlMnOpQrStUvWx12?sig=zz',
+      'ws://10.0.0.2:9000/live/:id?sig=[redacted]',
+    ],
   ])('scrubs %s', (input, expected) => {
     expect(redactUrlLike(input)).toBe(expected);
   });

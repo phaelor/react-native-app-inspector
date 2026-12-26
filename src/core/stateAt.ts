@@ -10,9 +10,11 @@ import type {
   ModuleFlags,
   NetworkLogEntry,
   PerformanceSample,
+  SocketLogEntry,
   TimelineEvent,
 } from './types';
 import type { ParsedSession, PersistReason } from '../modules/persistence';
+import { socketsAsOf } from '../modules/websocket/asOf';
 
 // Past this a sample no longer describes the moment, and a hole between two
 // samples is reported as a gap.
@@ -71,6 +73,7 @@ interface Index {
   slice: { cursor: number; value: unknown[] } | null;
   gaps: Array<[number, number]> | null;
   pending: Set<string> | null;
+  sockets: { key: string; value: readonly SocketLogEntry[] } | null;
 }
 
 const NO_IDS: ReadonlySet<string> = new Set<string>();
@@ -105,7 +108,13 @@ function indexOf(track: Track<unknown>, entries: readonly unknown[]): Index {
       keys[i] = firstFinite;
     }
   }
-  const built: Index = { keys, slice: null, gaps: null, pending: null };
+  const built: Index = {
+    keys,
+    slice: null,
+    gaps: null,
+    pending: null,
+    sockets: null,
+  };
   indexes.set(entries, built);
   return built;
 }
@@ -165,6 +174,25 @@ function pendingRequests(
   return ids;
 }
 
+/** Moves within which no connection changed return the same list. */
+function socketsAt(
+  index: Index,
+  known: readonly SocketLogEntry[],
+  t: number,
+): readonly SocketLogEntry[] {
+  const value = socketsAsOf(known, t);
+  if (value === known) {
+    return known;
+  }
+  const key = value
+    .map((entry) => `${entry.id}:${entry.state}:${entry.frames.length}`)
+    .join('|');
+  if (index.sockets?.key !== key) {
+    index.sockets = { key, value };
+  }
+  return index.sockets.value;
+}
+
 function screenAt(
   events: readonly TimelineEvent[],
   eventCursor: number,
@@ -184,7 +212,8 @@ function screenAt(
 
 /**
  * What the inspector held at `t`, as recorded: each list is the prefix of
- * entries that had joined it by `t`. Before a list's first entry it may have
+ * entries that had joined it by `t` (a connection also gets back the state it
+ * had then). Before a list's first entry it may have
  * been evicted, which is not "nothing happened": compare `t` with
  * {@link sessionBounds}. When `t` has not moved past the last entry, the
  * source arrays themselves come back.
@@ -204,6 +233,13 @@ export function stateAt(t: number, data: TrackData): ReplayState {
     }
     slices[track.key] = index.slice.value;
   }
+
+  const connections = entriesOf(data, TRACKS.sockets) as SocketLogEntry[];
+  slices.sockets = socketsAt(
+    indexOf(TRACKS.sockets, connections),
+    slices.sockets as SocketLogEntry[],
+    t,
+  );
 
   const events = data.timeline;
   const samples = data.performance;
@@ -330,6 +366,7 @@ export function sessionSource(parsed: ParsedSession): ReplaySource {
     network: parsed.network ?? [],
     logs: parsed.logs ?? [],
     pushes: parsed.pushes ?? [],
+    sockets: parsed.sockets ?? [],
   };
   return {
     data,
@@ -346,6 +383,7 @@ export function sessionSource(parsed: ParsedSession): ReplaySource {
         network: parsed.network !== undefined,
         logs: parsed.logs !== undefined,
         pushes: parsed.pushes !== undefined,
+        sockets: parsed.sockets !== undefined,
         screens: parsed.screens !== undefined,
         startup: parsed.startup !== undefined,
         device: parsed.device !== undefined,
@@ -372,6 +410,7 @@ export function replaySourceFromState(
     network: state.network,
     logs: state.logs ?? [],
     pushes: state.pushes ?? [],
+    sockets: state.sockets ?? [],
   };
   return {
     data,
@@ -386,6 +425,7 @@ export function replaySourceFromState(
         network: modules.network,
         logs: modules.logs,
         pushes: true,
+        sockets: modules.network,
         screens: modules.slowScreens,
         startup: true,
         device: state.device !== null,

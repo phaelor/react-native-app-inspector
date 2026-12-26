@@ -66,6 +66,15 @@
   holds the last 50: event, app state, source, screen, times, sizes and
   filtered data key names. Title, body, data values and the message id are
   never written.
+- **Network tab shows WebSocket connections and frames.** A Sockets segment
+  lists each connection with its state, counts and close code, and its frames
+  newest first. Redacted and bounded; binary frames are kept by size only.
+  Capture wraps `WebSocket.prototype.send` and `dispatchEvent` while
+  `modules.network` is on, and adds open, close and error rows to the
+  Timeline. New types: `SocketLogEntry`, `SocketFrame`.
+- **Saved sessions keep socket metadata.** `PersistedSession.sockets` holds
+  the last 20 connections: URL without its query, state, times, counts and
+  close code. Frames are never saved.
 
 ### Changed
 
@@ -124,6 +133,9 @@
   fields and file contents. A JSON value in a query parameter
   (`?variables={"password":"…"}`) or a form field was not looked into, nor
   were GraphQL `variables` sent as a JSON string. All of these are now masked.
+- **Timeline causes without a duration no longer print `(undefinedms)`.** A
+  render or network row added through `getTimeline().add()` without
+  `durationMs` is now named without one.
 
 ## 0.3.1 — 2026-11-26
 

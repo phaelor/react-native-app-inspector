@@ -27,7 +27,8 @@ import { useInspectorState } from './useInspectorState';
 import { useModalInsets } from './useModalInsets';
 import { markInspectorUiRender } from './uiRenderMark';
 import { TimelineTab } from './panel/TimelineTab';
-import { NetworkTab, isFailedRequest } from './panel/NetworkTab';
+import { isFailedRequest } from './panel/NetworkTab';
+import { NetworkSection, type NetworkSegment } from './panel/NetworkSection';
 import { LogsTab } from './panel/LogsTab';
 import { EMPTY_LOGS, countProblems } from './panel/logsView';
 import { PushTab } from './panel/PushTab';
@@ -89,6 +90,7 @@ interface SavedSession {
 
 function replayNote(
   tab: Tab,
+  onSockets: boolean,
   mode: ReplayMode,
   saved: SavedSession | null,
 ): string | null {
@@ -98,6 +100,14 @@ function replayNote(
   if (tab === 'timeline') {
     return mode === 'previous' && saved && !saved.crashed
       ? `This session ends at its last save, ${formatTime(saved.at)}. A native crash or a kill after that is not recorded.`
+      : null;
+  }
+  if (onSockets) {
+    if (mode === 'paused') {
+      return 'Counts are totals up to the pause.';
+    }
+    return saved?.present.sockets
+      ? 'Frames are not saved. Counts are totals for the whole session.'
       : null;
   }
   if (tab === 'network') {
@@ -302,6 +312,12 @@ function SettingsView({
           <Text style={styles.settingValue}>Live session only</Text>
         ) : null}
       </TouchableOpacity>
+      {AppInspector.socketCaptureUnavailable() ? (
+        <Text style={styles.empty}>
+          WebSocket traffic is not recorded: this app's WebSocket cannot be
+          observed.
+        </Text>
+      ) : null}
 
       {onToggleBadge ? (
         <>
@@ -357,6 +373,7 @@ export function InspectorModal({
   const [tab, setTab] = useState<Tab>(initialTab);
   const [search, setSearch] = useState('');
   const [detailId, setDetailId] = useState<string | null>(null);
+  const [segment, setSegment] = useState<NetworkSegment>('requests');
   const tabStrip = useTabOverflow(tab, visible);
 
   // A search or a detail belongs to the session it was made in.
@@ -391,6 +408,7 @@ export function InspectorModal({
           performance: source.data.performance.length,
           logs: source.data.logs.length,
           pushes: source.data.pushes.length,
+          sockets: source.data.sockets.length,
         },
       },
     [source, mode],
@@ -430,6 +448,13 @@ export function InspectorModal({
     setDetailId(null);
   };
 
+  // Requests and sockets share the selection and the search field.
+  const selectSegment = (key: NetworkSegment): void => {
+    setSegment(key);
+    setSearch('');
+    setDetailId(null);
+  };
+
   // Android back steps out of a detail view before closing the whole modal.
   const handleRequestClose = (): void => {
     if (detailId !== null) {
@@ -463,7 +488,8 @@ export function InspectorModal({
 
   const searchable =
     LIST_TABS.includes(tab) && tab !== 'push' && detailId === null;
-  const note = replayNote(tab, mode, saved);
+  const onSockets = tab === 'network' && segment === 'sockets';
+  const note = replayNote(tab, onSockets, mode, saved);
   const showBanner =
     mode === 'live' &&
     tab === 'timeline' &&
@@ -600,9 +626,11 @@ export function InspectorModal({
           <View style={styles.body}>
             <TextInput
               style={styles.search}
-              testID={`inspector-${tab}-search`}
+              testID={`inspector-${onSockets ? 'sockets' : tab}-search`}
               placeholder={
-                TABS.find((entry) => entry.key === tab)?.searchPlaceholder
+                onSockets
+                  ? 'Search sockets…'
+                  : TABS.find((entry) => entry.key === tab)?.searchPlaceholder
               }
               placeholderTextColor={theme.muted}
               value={search}
@@ -650,7 +678,7 @@ export function InspectorModal({
           />
         )}
         {tab === 'network' && (
-          <NetworkTab
+          <NetworkSection
             state={state}
             search={search}
             view={view}
@@ -658,6 +686,8 @@ export function InspectorModal({
             // Only an unfinished row depends on the exact moment; the tab
             // stays still for the rest.
             t={pending.length > 0 ? t : undefined}
+            segment={segment}
+            onSegmentChange={selectSegment}
             selectedId={detailId}
             onSelect={setDetailId}
           />

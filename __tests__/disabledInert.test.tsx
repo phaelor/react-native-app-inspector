@@ -3,6 +3,7 @@ import { Text } from 'react-native';
 import { InspectorRoot } from '../src/ui';
 import { AppInspector } from '../src/core';
 import { rememberConsole } from './support/consoleIdentity';
+import { makeSocketClass } from './support/fakeSocket';
 
 /**
  * A disabled `<InspectorRoot enabled={false}>` must install no hook and keep
@@ -93,4 +94,35 @@ describe('a disabled InspectorRoot', () => {
       identity.expectUntouched();
     },
   );
+
+  it('leaves WebSocket.prototype untouched', () => {
+    const Socket = makeSocketClass();
+    const send = Socket.prototype.send;
+    AppInspector.setSocketEnvironment({
+      getWebSocket: () => Socket,
+      getDevContext: () => ({ scriptUrl: undefined }),
+    });
+    const untouched = () =>
+      Socket.prototype.send === send &&
+      !Object.hasOwn(Socket.prototype, 'dispatchEvent');
+    const tree = (enabled: boolean) => (
+      <InspectorRoot enabled={enabled}>
+        <Text>app</Text>
+      </InspectorRoot>
+    );
+    try {
+      const { rerender, unmount } = render(tree(false));
+      new Socket('wss://api.example.com/live').open();
+      expect(untouched()).toBe(true);
+      expect(AppInspector.getSnapshot().sockets).toEqual([]);
+
+      // The same wiring does patch once enabled.
+      rerender(tree(true));
+      expect(untouched()).toBe(false);
+      unmount();
+    } finally {
+      AppInspector.stop();
+      AppInspector.setSocketEnvironment(null);
+    }
+  });
 });

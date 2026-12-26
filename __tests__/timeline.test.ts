@@ -105,6 +105,22 @@ describe('Timeline', () => {
     expect(correlation?.summary).toContain('POST /orders (1450ms)');
   });
 
+  it('names a cause without a duration and prints none', () => {
+    const { timeline, at } = makeTimeline(1000);
+    timeline.add({
+      type: 'network',
+      label: 'WS:error wss://api.example.com/live',
+      severity: 'error',
+    });
+    timeline.add({ type: 'render', label: 'Feed', severity: 'warn' });
+    at(1500);
+    const drop = timeline.trackFpsDrop(60, 28);
+
+    expect(timeline.correlate(drop)?.summary).toBe(
+      'Possible cause: WS:error wss://api.example.com/live + Feed render',
+    );
+  });
+
   it('defaults correlate() to the most recent problem event', () => {
     const { timeline, at } = makeTimeline(0);
     at(100);
