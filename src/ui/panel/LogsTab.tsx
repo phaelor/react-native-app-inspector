@@ -1,20 +1,25 @@
 import { memo, useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
-import {
-  FlatList,
-  ScrollView,
-  Text,
-  TouchableOpacity,
-  View,
-} from 'react-native';
+import { FlatList, Text, TouchableOpacity, View } from 'react-native';
 import { AppInspector } from '../../core';
 import type { InspectorState } from '../../core';
 import type { ConsoleLevel, ConsoleLogEntry } from '../../core/types';
-import type { Theme } from '../theme';
-import { Row } from './Row';
+import type { ResolvedTheme } from '../theme';
+import { CodeCard } from './CodeCard';
 import { CopyButton } from './CopyButton';
+import { DetailRows } from './DetailRows';
+import { EmptyState } from './EmptyState';
+import { LargeTitle } from './LargeTitle';
 import { NewEntriesPill } from './NewEntriesPill';
-import { usePanelStyles } from './styles';
+import { SearchField } from './SearchField';
+import {
+  DetailScreen,
+  RowSeparator,
+  useListHead,
+  useSectionStyles,
+} from './sectionParts';
+import { SegmentSwitch } from './SegmentSwitch';
+import type { Tone } from './tone';
 import { useSelection, type SelectionProps } from './useSelection';
 import { useHeldList } from './useHeldList';
 import { useScrollToNewest } from '../replay/useScrollToNewest';
@@ -23,6 +28,7 @@ import {
   EMPTY_LOGS,
   LEVEL_FILTERS,
   LEVEL_LABEL,
+  countProblems,
   filterLogs,
   formatClock,
   formatDateTime,
@@ -31,16 +37,27 @@ import {
   type LogLevelFilter,
 } from './logsView';
 
-function levelColor(level: ConsoleLevel, theme: Theme): string {
+const LEVEL_TONE: Record<ConsoleLevel, Tone> = {
+  log: 'secondary',
+  debug: 'secondary',
+  info: 'link',
+  warn: 'warn',
+  error: 'bad',
+};
+
+function levelColors(
+  level: ConsoleLevel,
+  theme: ResolvedTheme,
+): { dot: string; text: string } {
   switch (level) {
     case 'error':
-      return theme.bad;
+      return { dot: theme.badText, text: theme.badText };
     case 'warn':
-      return theme.warn;
+      return { dot: theme.warnDot, text: theme.warnText };
     case 'info':
-      return theme.accent;
+      return { dot: theme.link, text: theme.link };
     default:
-      return theme.muted;
+      return { dot: theme.neutralDot, text: theme.secondary };
   }
 }
 
@@ -48,51 +65,59 @@ const NOT_SAVED = 'Text not saved';
 
 const keyOf = (entry: ConsoleLogEntry): string => entry.id;
 
+const ignore = (): void => {};
+
 function LogDetail({
   entry,
   saved,
-  onBack,
 }: {
   entry: ConsoleLogEntry | undefined;
   saved: boolean;
-  onBack: () => void;
 }): ReactElement {
-  const { styles } = usePanelStyles();
+  const { styles } = useSectionStyles();
+  if (!entry) {
+    return (
+      <DetailScreen>
+        <EmptyState message="Entry rolled out of the buffer." />
+      </DetailScreen>
+    );
+  }
+  const noText = saved && !isTextSaved(entry);
   return (
-    <View>
-      <TouchableOpacity
-        accessibilityRole="button"
-        onPress={onBack}
-        style={styles.back}
-      >
-        <Text style={styles.backText}>‹ Back to logs</Text>
-      </TouchableOpacity>
-      {entry ? (
-        <>
-          <Row label="level" value={LEVEL_LABEL[entry.level]} />
-          <Row label="at" value={formatDateTime(entry.timestamp)} />
-          {entry.screen ? <Row label="screen" value={entry.screen} /> : null}
-          {saved && !isTextSaved(entry) ? (
-            <Text style={styles.empty}>{NOT_SAVED}</Text>
-          ) : (
-            <>
-              <View style={styles.codeBlock}>
-                <Text style={styles.codeText} selectable>
-                  {entry.message}
-                </Text>
-              </View>
-              <CopyButton
-                label="Copy message"
-                testID="inspector-logs-copy"
-                getText={() => entry.message}
-              />
-            </>
-          )}
-        </>
+    <DetailScreen
+      footer={
+        noText ? undefined : (
+          <CopyButton
+            variant="primary"
+            label="Copy message"
+            testID="inspector-logs-copy"
+            getText={() => entry.message}
+          />
+        )
+      }
+    >
+      <LargeTitle detail title={`console.${entry.level}`} />
+      <View style={styles.rows}>
+        <DetailRows
+          rows={[
+            {
+              label: 'Level',
+              value: LEVEL_LABEL[entry.level],
+              tone: LEVEL_TONE[entry.level],
+            },
+            { label: 'Time', value: formatDateTime(entry.timestamp) },
+            { label: 'Screen', value: entry.screen },
+          ]}
+        />
+      </View>
+      {noText ? (
+        <EmptyState message={NOT_SAVED} />
       ) : (
-        <Text style={styles.empty}>Entry rolled out of the buffer.</Text>
+        <View style={styles.code}>
+          <CodeCard text={entry.message} />
+        </View>
       )}
-    </View>
+    </DetailScreen>
   );
 }
 
@@ -105,31 +130,41 @@ const LogRow = memo(function LogRow({
   saved: boolean;
   onSelect: (id: string) => void;
 }): ReactElement {
-  const { styles, theme } = usePanelStyles();
-  const color = levelColor(entry.level, theme);
+  const { styles, theme } = useSectionStyles();
+  const colors = levelColors(entry.level, theme);
   const noText = saved && !isTextSaved(entry);
   return (
     <TouchableOpacity
       accessibilityRole="button"
       testID={`inspector-logs-row-${entry.id}`}
       onPress={() => onSelect(entry.id)}
-      style={styles.logRow}
+      style={styles.row}
     >
-      <Text style={styles.logTime}>{formatClock(entry.timestamp)}</Text>
-      <View style={[styles.levelChip, { backgroundColor: theme.surface }]}>
-        <Text style={[styles.levelChipText, { color }]}>
-          {LEVEL_LABEL[entry.level]}
+      <View style={[styles.dot, { backgroundColor: colors.dot }]} />
+      <View style={styles.main}>
+        <Text style={[styles.title, noText && styles.muted]} numberOfLines={2}>
+          {noText ? NOT_SAVED : entry.message}
         </Text>
+        <View style={styles.metaLine}>
+          <Text
+            style={[styles.meta, styles.strongMeta, { color: colors.text }]}
+          >
+            {LEVEL_LABEL[entry.level]}
+          </Text>
+          {entry.screen ? (
+            <Text style={styles.meta} numberOfLines={1}>
+              {entry.screen}
+            </Text>
+          ) : null}
+        </View>
       </View>
-      <Text
-        style={[styles.logMessage, noText && { color: theme.muted }]}
-        numberOfLines={2}
-      >
-        {noText ? NOT_SAVED : entry.message}
-      </Text>
+      <Text style={styles.trailing}>{formatClock(entry.timestamp)}</Text>
     </TouchableOpacity>
   );
 });
+
+const count = (n: number, word: string): string =>
+  `${n} ${word}${n === 1 ? '' : 's'}`;
 
 function emptyReplay(view: ReplayView): string {
   if (view.total.logs > 0) {
@@ -146,20 +181,23 @@ function emptyReplay(view: ReplayView): string {
 }
 
 /**
- * Console output: newest first, level chips, search, tap for the full line.
+ * Console output: newest first, level segments, search, tap for the full line.
  * Owns its scrolling (list and detail alike).
  */
 export function LogsTab({
   state,
   search = '',
+  onSearchChange = ignore,
   view,
   ...selection
 }: {
   state: InspectorState;
   search?: string;
+  onSearchChange?: (text: string) => void;
   view?: ReplayView;
 } & SelectionProps): ReactElement {
-  const { styles } = usePanelStyles();
+  const { styles } = useSectionStyles();
+  const placeHead = useListHead();
   const [level, setLevel] = useState<LogLevelFilter>('all');
   const logs = state.logs ?? EMPTY_LOGS;
   // A live line may be evicted while its detail is open: the detail says so
@@ -193,80 +231,88 @@ export function LogsTab({
 
   if (selectedId !== null) {
     return (
-      <ScrollView
-        style={[styles.body, styles.bodyFill]}
-        contentContainerStyle={styles.bodyInner}
-      >
-        <LogDetail
-          entry={logs.find((entry) => entry.id === selectedId)}
-          saved={saved}
-          onBack={() => setSelectedId(null)}
-        />
-      </ScrollView>
+      <LogDetail
+        entry={logs.find((entry) => entry.id === selectedId)}
+        saved={saved}
+      />
     );
   }
 
-  return (
-    <View style={[styles.body, styles.bodyFill]}>
+  const problems = countProblems(logs);
+  const head = placeHead(
+    <View style={styles.head}>
+      <View style={styles.titleRow}>
+        <View style={styles.fill}>
+          <LargeTitle
+            title="Logs"
+            subtitle={
+              logs.length === 0
+                ? undefined
+                : problems === 0
+                  ? count(logs.length, 'line')
+                  : `${count(logs.length, 'line')} · ${count(problems, 'problem')}`
+            }
+          />
+        </View>
+        {rows.length > 0 ? (
+          <CopyButton
+            label="Copy all"
+            testID="inspector-logs-copy-all"
+            getText={() => formatLogsForCopy(rows)}
+          />
+        ) : null}
+      </View>
+      <SearchField
+        testID="inspector-logs-search"
+        placeholder="Search logs…"
+        value={search}
+        onChangeText={onSearchChange}
+      />
       {logs.length === 0 ? null : (
-        <>
-          <View style={styles.logsToolbar}>
-            {LEVEL_FILTERS.map((option) => (
-              <TouchableOpacity
-                key={option.key}
-                accessibilityRole="button"
-                accessibilityState={{ selected: level === option.key }}
-                testID={`inspector-logs-filter-${option.key}`}
-                onPress={() => setLevel(option.key)}
-                style={[styles.chip, level === option.key && styles.chipActive]}
-              >
-                <Text
-                  style={[
-                    styles.chipText,
-                    level === option.key && styles.chipTextActive,
-                  ]}
-                >
-                  {option.label}
-                </Text>
-              </TouchableOpacity>
-            ))}
-          </View>
-          {rows.length > 0 ? (
-            <CopyButton
-              label="Copy all"
-              testID="inspector-logs-copy-all"
-              getText={() => formatLogsForCopy(rows)}
-            />
-          ) : null}
-        </>
+        <SegmentSwitch
+          testID="inspector-logs-filter"
+          segments={LEVEL_FILTERS}
+          value={level}
+          onChange={setLevel}
+        />
       )}
-      <View style={styles.bodyFill}>
+    </View>,
+  );
+
+  return (
+    <View style={styles.fill}>
+      {head.above}
+      <View style={styles.fill}>
         <FlatList
           ref={held.listRef}
-          style={styles.bodyFill}
-          contentContainerStyle={styles.bodyInner}
+          style={styles.fill}
+          contentContainerStyle={styles.content}
           testID="inspector-logs-list"
           data={held.data}
           keyExtractor={keyOf}
           renderItem={({ item }) => (
             <LogRow entry={item} saved={saved} onSelect={setSelectedId} />
           )}
+          ItemSeparatorComponent={RowSeparator}
           initialNumToRender={20}
           windowSize={7}
           maxToRenderPerBatch={20}
           onScroll={held.onScroll}
           scrollEventThrottle={32}
           keyboardShouldPersistTaps="handled"
+          ListHeaderComponent={head.inside}
           ListEmptyComponent={
-            <Text style={styles.empty}>
-              {logs.length > 0
-                ? 'No log lines match this filter.'
-                : view
-                  ? emptyReplay(view)
-                  : AppInspector.getConfig().modules.logs === false
-                    ? 'Console capture is off. Enable modules.logs to record console output.'
-                    : 'No console output yet. Calls to console.log/warn/error appear here.'}
-            </Text>
+            <EmptyState
+              message={
+                logs.length > 0
+                  ? 'No log lines match this filter.'
+                  : view
+                    ? emptyReplay(view)
+                    : AppInspector.getConfig().modules.logs === false
+                      ? 'Console capture is off. Enable modules.logs to record console output.'
+                      : 'No console output yet. Calls to console.log/warn/error appear here.'
+              }
+            />
           }
         />
         <NewEntriesPill

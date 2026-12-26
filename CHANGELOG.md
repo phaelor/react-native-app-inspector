@@ -4,6 +4,20 @@
 
 ### Added
 
+- **A redesigned panel: an overview, then one screen per section.** The tab
+  strip and status strip are replaced by an overview with UI and
+  JS FPS, CPU, memory, session time, current screen and a row per section;
+  Timeline, Network, Logs, Taps, Push, Performance, Screens, Startup, Storage
+  and Settings each have their own screen with a back button.
+- **Clear on one section.** Timeline, Network, Sockets, Logs and Taps have a
+  **Clear** button while live that empties that list only. Timeline and Taps
+  share one buffer, so clearing either also affects the other.
+- **Open the request behind a timeline event.** A network event links to its
+  request. Exported and saved events carry its `networkEntryId`.
+- **Appearance setting.** System, Light or Dark for the panel and badge, kept
+  until the app restarts. Hidden when the app forces a `ThemeProvider`.
+- **More `Theme` tokens, all optional.** Existing custom themes keep their
+  colours; see the README for the list.
 - **The session is saved when the app goes to the background, and every 30
   seconds.** With `storage` set, the saved session now holds the timeline,
   performance samples, network metadata (no bodies or headers), screens,
@@ -13,14 +27,14 @@
   saved by 0.3.x still load. Only a synchronous adapter (MMKV) guarantees
   the background save; AsyncStorage may not finish it before the app is
   suspended.
-- **Session replay: Pause becomes a scrubber over the session.** Drag a
-  track or step between events, and the Timeline, Network, Logs, Taps, Push
-  and Perf tabs show the state at that moment, with requests still in flight
-  marked `pending`. **Settings → Previous session** opens the saved session in the
-  same scrubber, and the Timeline offers it after a crash, so the seconds
-  before it can be scrubbed. A saved session has no bodies, headers or cURL
-  and does not record a request still pending when the app died; a 0.3.x
-  save shows the timeline only.
+- **Session replay: Pause becomes a scrubber over the session.** Drag a track
+  or step between events, and the Timeline, Network, Logs, Taps, Push and
+  Performance screens show the state at that moment, with requests still in
+  flight marked `pending`. **Settings → Previous session** opens the saved
+  session in the same scrubber, and the overview offers it after a crash, so
+  the seconds before it can be scrubbed. A saved session has no bodies,
+  headers or cURL and does not record a request still pending when the app
+  died; a 0.3.x save shows the timeline only.
 - **`onProblem` reports FPS drops, frozen frames, memory jumps and slow
   renders or taps to your code.** Set it on `InspectorRoot` or in
   `configure()` to forward them to an error tracker. Each problem has a
@@ -30,16 +44,16 @@
   are not reported while the panel is open or just after a save.
   `slow-render` needs a development build. Keep a `default` branch for kinds
   added later. New exported type: `InspectorProblem`.
-- **Logs tab captures `console.log`, `info`, `debug`, `warn` and `error`.**
-  Newest first, with a level filter, search, a detail view and copy. Warnings
-  and errors count on the tab. Lines are redacted, cut to 2,000 characters
-  and rate limited; the original console methods still run. Switch it off
-  with `modules={{ logs: false }}`.
+- **The Logs screen captures `console.log`, `info`, `debug`, `warn` and
+  `error`.** Newest first, with a level filter, search, a detail view and
+  copy. Warnings and errors are counted on the overview. Lines are redacted,
+  cut to 2,000 characters and rate limited; the original console methods still
+  run. Switch it off with `modules={{ logs: false }}`.
 - **Saved sessions keep recent warn/error lines and log metadata.**
   `PersistedSession.logs` holds the last 200 lines: `warn` and `error` with
   their text (redacted, 300 characters), `log`, `info` and `debug` as level,
   time and screen only.
-- **The Network tab names GraphQL operations.** A GraphQL request is titled
+- **Network names GraphQL operations.** A GraphQL request is titled
   by its operation (`query GetCart`, `mutation Save +2` for a batch) instead
   of the endpoint path, with a **GraphQL** filter, search by operation name
   and a GraphQL section in the detail view. `NetworkLogEntry` has an optional
@@ -48,7 +62,7 @@
   the response. JSON `POST` bodies, batches, persisted queries, `GET`
   requests and, with native capture, multipart uploads are recognised.
 - **A GraphQL response with `errors` counts as a failed request.** The
-  Failed filter, the tab count and the status colour treat it like a 4xx,
+  Failed filter, the overview count and the status colour treat it like a 4xx,
   although the HTTP status is 200. A persisted-query miss is not an error, and
   a response over `maxBodyBytes` is not checked.
 - **The timeline and saved sessions name GraphQL operations.** A GraphQL
@@ -57,7 +71,7 @@
   too late for the timeline). The saved session keeps the operation (names
   and counts only, no query, variables or error text) and drops the query
   string of the saved URL.
-- **Push tab and `trackPush` for notification debugging.** Report a
+- **Push screen and `trackPush` for notification debugging.** Report a
   notification from your handlers and the panel shows it as received, opened
   or dismissed, with title, body and data, redacted and bounded, plus one
   Timeline line. `initialTab="push"` opens it first. The README has recipes
@@ -66,7 +80,7 @@
   holds the last 50: event, app state, source, screen, times, sizes and
   filtered data key names. Title, body, data values and the message id are
   never written.
-- **Network tab shows WebSocket connections and frames.** A Sockets segment
+- **Network shows WebSocket connections and frames.** A Sockets segment
   lists each connection with its state, counts and close code, and its frames
   newest first. Redacted and bounded; binary frames are kept by size only.
   Capture wraps `WebSocket.prototype.send` and `dispatchEvent` while
@@ -78,11 +92,15 @@
 
 ### Changed
 
+- **The panel opens on the overview by default.** `initialTab` defaulted to
+  `timeline`; pass `initialTab="timeline"` to keep opening there (the overview
+  is behind the back button). The new value `overview` is the default, and the
+  earlier values work as before.
 - **`getPreviousSession()` is non-null on most launches.** Every
   backgrounding saves, so a non-null value no longer means a crash: check
   `reason`.
-- **Pause is in the header too.** The header's Pause becomes Go live while
-  paused; the Settings row stays.
+- **Pause is at the top of every screen.** The **Live** pill freezes the
+  session and goes live again; the switch in Settings does the same.
 - **Clear session also deletes the saved session.** Saved sessions expire
   after seven days.
 - **Saved events keep only scalar `data`.** Objects and arrays in an event's
@@ -92,15 +110,16 @@
 - **`PerformanceSample` has an optional `screen`.** The screen that was
   active when the sample was taken, filled in on new samples and saved with
   them. The saved `reason` is typed as `PersistedSession['reason']`.
-- **Existing tabs: readable muted text, monospace on both platforms, copy
-  failure shown.** Dim text uses the muted colour (it failed contrast),
-  code uses Menlo on iOS and the system monospace on Android (`Courier` is
-  iOS-only), the copy chip says "Copy failed" when the clipboard refuses,
-  filter chips wrap at large font sizes, and the tab strip shows a chevron
-  where more tabs are hidden.
+- **Readable muted text, monospace on both platforms, copy failure shown.**
+  Dim text uses the muted colour (it failed contrast), code uses Menlo on iOS
+  and the system monospace on Android (`Courier` is iOS-only), and a copy
+  button says "Copy failed" when the clipboard refuses.
 
 ### Fixed
 
+- **A failed storage edit or delete is reported.** When the adapter refused the
+  write, the panel showed it as done. It now keeps the value and says it could
+  not be saved or deleted, and a failed **Clear all** shows an alert.
 - **Android: file uploads work while bodies are captured.** With native
   capture and `captureBodies` on (the default), the interceptor read the
   request body before it was sent, so multipart and raw file uploads failed

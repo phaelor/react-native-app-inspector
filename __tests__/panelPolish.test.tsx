@@ -1,18 +1,8 @@
-import {
-  act,
-  fireEvent,
-  render,
-  renderHook,
-} from '@testing-library/react-native';
-import { InspectorModal } from '../src/ui';
+import { readdirSync, readFileSync } from 'fs';
+import { join } from 'path';
+import { act, fireEvent, render } from '@testing-library/react-native';
 import { AppInspector } from '../src/core';
 import { CopyButton } from '../src/ui/panel/CopyButton';
-import {
-  overflowEdges,
-  revealOffset,
-  useTabOverflow,
-} from '../src/ui/panel/TabOverflowHint';
-import { darkTheme } from '../src/ui/theme';
 
 describe('CopyButton', () => {
   beforeEach(() => {
@@ -61,94 +51,6 @@ describe('CopyButton', () => {
   });
 });
 
-describe('tab strip overflow', () => {
-  it('finds the edges that have more tabs behind them', () => {
-    expect(overflowEdges(0, 300, 300)).toEqual({ start: false, end: false });
-    expect(overflowEdges(0, 300, 900)).toEqual({ start: false, end: true });
-    expect(overflowEdges(300, 300, 900)).toEqual({ start: true, end: true });
-    expect(overflowEdges(600, 300, 900)).toEqual({ start: true, end: false });
-    expect(overflowEdges(0, 0, 900)).toEqual({ start: false, end: false });
-  });
-
-  it('scrolls a tab into view only when it is cut off', () => {
-    expect(revealOffset(0, 300, { x: 100, width: 80 })).toBeNull();
-    expect(revealOffset(0, 300, { x: 400, width: 80 })).toBe(204);
-    expect(revealOffset(500, 300, { x: 100, width: 80 })).toBe(76);
-    expect(revealOffset(500, 300, { x: 10, width: 80 })).toBe(0);
-    // The strip is not measured yet: scrolling would be a guess.
-    expect(revealOffset(0, 0, { x: 0, width: 80 })).toBeNull();
-  });
-
-  function strip(getByTestId: ReturnType<typeof render>['getByTestId']) {
-    return getByTestId('inspector-tabs');
-  }
-
-  it('shows a chevron on the side that has more tabs', () => {
-    AppInspector.stop();
-    AppInspector.configure();
-    const { getByTestId, queryByTestId } = render(<InspectorModal visible />);
-    const tabs = strip(getByTestId);
-    expect(queryByTestId('inspector-tabs-more-end')).toBeNull();
-    act(() => {
-      fireEvent(tabs, 'layout', {
-        nativeEvent: { layout: { x: 0, y: 0, width: 300, height: 40 } },
-      });
-      fireEvent(tabs, 'contentSizeChange', 900, 40);
-    });
-    expect(queryByTestId('inspector-tabs-more-end')).not.toBeNull();
-    expect(queryByTestId('inspector-tabs-more-start')).toBeNull();
-    fireEvent.scroll(tabs, {
-      nativeEvent: { contentOffset: { x: 600, y: 0 } },
-    });
-    expect(queryByTestId('inspector-tabs-more-end')).toBeNull();
-    expect(queryByTestId('inspector-tabs-more-start')).not.toBeNull();
-  });
-});
-
-describe('useTabOverflow', () => {
-  const layout = (x: number, width: number) =>
-    ({ nativeEvent: { layout: { x, y: 0, width, height: 40 } } }) as never;
-  const scrolled = (x: number) =>
-    ({ nativeEvent: { contentOffset: { x, y: 0 } } }) as never;
-
-  function mount() {
-    const scrollTo = jest.fn();
-    const hook = renderHook(
-      ({ visible }: { visible: boolean }) => useTabOverflow('logs', visible),
-      { initialProps: { visible: true } },
-    );
-    hook.result.current.scrollRef.current = { scrollTo } as never;
-    const measure = () =>
-      act(() => {
-        hook.result.current.onItemLayout('logs')(layout(500, 60));
-        hook.result.current.onLayout(layout(0, 300));
-        hook.result.current.onContentSizeChange(700);
-      });
-    return { ...hook, scrollTo, measure };
-  }
-
-  it('leaves the strip where the user put it when a badge resizes the tab', () => {
-    const { result, scrollTo, measure } = mount();
-    measure();
-    expect(scrollTo).toHaveBeenCalledTimes(1);
-    act(() => result.current.onScroll(scrolled(0)));
-    act(() => result.current.onItemLayout('logs')(layout(500, 70)));
-    expect(scrollTo).toHaveBeenCalledTimes(1);
-  });
-
-  it('starts over when the inspector is reopened', () => {
-    const { result, rerender, scrollTo, measure } = mount();
-    measure();
-    act(() => result.current.onScroll(scrolled(284)));
-    expect(result.current.edges.start).toBe(true);
-    rerender({ visible: false });
-    rerender({ visible: true });
-    measure();
-    expect(result.current.edges).toEqual({ start: false, end: true });
-    expect(scrollTo).toHaveBeenCalledTimes(2);
-  });
-});
-
 describe('monospace font', () => {
   function monoOn(os: 'ios' | 'android'): unknown {
     let family: unknown;
@@ -158,8 +60,7 @@ describe('monospace font', () => {
       Platform.select = (spec: Record<string, unknown>) =>
         os in spec ? spec[os] : spec.default;
       // eslint-disable-next-line @typescript-eslint/no-var-requires
-      const { makePanelStyles } = require('../src/ui/panel/styles');
-      family = makePanelStyles(darkTheme).codeText.fontFamily;
+      family = require('../src/ui/panel/mono').MONO;
     });
     return family;
   }
@@ -167,5 +68,15 @@ describe('monospace font', () => {
   it('uses Menlo on iOS and the system monospace on Android, never Courier', () => {
     expect(monoOn('ios')).toBe('Menlo');
     expect(monoOn('android')).toBe('monospace');
+  });
+
+  it('is the only monospace font the panel names', () => {
+    const dir = join(__dirname, '../src/ui/panel');
+    const offenders = readdirSync(dir).filter(
+      (file) =>
+        file !== 'mono.ts' &&
+        /Menlo|Courier|'monospace'/.test(readFileSync(join(dir, file), 'utf8')),
+    );
+    expect(offenders).toEqual([]);
   });
 });

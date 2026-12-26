@@ -7,7 +7,12 @@ import { isQuiet, resetQuiet } from '../src/core/quiet';
 import { InspectorStore } from '../src/core/store';
 import type { PerformanceSample, TimelineEvent } from '../src/core/types';
 import { ReplayCard } from '../src/ui/panel/ReplayCard';
-import { darkTheme, lightTheme, ThemeProvider } from '../src/ui/theme';
+import {
+  darkTheme,
+  lightTheme,
+  resolveTheme,
+  ThemeProvider,
+} from '../src/ui/theme';
 import type { Theme } from '../src/ui/theme';
 import { inspectorUiRenderPending } from '../src/ui/uiRenderMark';
 import { useReplay } from '../src/ui/replay/useReplay';
@@ -134,16 +139,18 @@ describe('ReplayCard', () => {
     ).toBe('Previous event');
   });
 
-  it('shows the sample at the cursor in the strip', () => {
+  it('shows the sample at the cursor', () => {
     mount();
-    expect(screen.getAllByText('41').length).toBeGreaterThan(0);
+    expect(screen.getByTestId('inspector-scrubber-sample')).toHaveTextContent(
+      '41 fps',
+    );
     // Before the first sample there is nothing near the cursor.
     fireEvent(
       screen.getByTestId('inspector-scrubber-track'),
       'responderGrant',
       touch(0),
     );
-    expect(screen.queryByText('41')).toBeNull();
+    expect(screen.queryByTestId('inspector-scrubber-sample')).toBeNull();
   });
 
   it('steps event by event, past the samples, and disables at the ends', () => {
@@ -360,10 +367,10 @@ describe('ReplayCard', () => {
     const knob = StyleSheet.flatten(
       screen.getByTestId('inspector-scrubber-knob').props.style,
     );
-    expect(knob.backgroundColor).toBe(theme.accent);
+    expect(knob.backgroundColor).toBe(resolveTheme(theme).primary);
     const tick = StyleSheet.flatten(
       screen.getByTestId('inspector-scrubber-tick-problem').props.style,
     );
-    expect(tick.backgroundColor).toBe(theme.bad);
+    expect(tick.backgroundColor).toBe(resolveTheme(theme).badText);
   });
 });

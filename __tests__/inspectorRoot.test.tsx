@@ -6,6 +6,7 @@ import { AppInspector } from '../src/core';
 import { resetQuiet } from '../src/core/quiet';
 import type { InspectorProblem } from '../src/core/types';
 import type { NavigationStateLike } from '../src/modules/navigation';
+import { goBack, openSection } from './helpers/shell';
 
 /** A fake React Navigation container ref with a controllable state stream. */
 function fakeNavigationRef(initialRoute: string) {
@@ -362,7 +363,7 @@ describe('<InspectorRoot />', () => {
     expect(queryByText('Inspector')).toBeNull();
     fireEvent.press(getByLabelText('Open inspector'));
     expect(getByText('Inspector')).toBeTruthy();
-    fireEvent.press(getByText('Close'));
+    fireEvent.press(getByText('Done'));
     expect(queryByText('Inspector')).toBeNull();
   });
 
@@ -373,9 +374,10 @@ describe('<InspectorRoot />', () => {
       </InspectorRoot>,
     );
     fireEvent.press(getByLabelText('Open inspector'));
-    fireEvent.press(getByText('Settings'));
+    openSection('settings');
     fireEvent(getByLabelText('Toggle floating badge'), 'valueChange', false);
-    fireEvent.press(getByText('Close'));
+    goBack();
+    fireEvent.press(getByText('Done'));
     expect(queryByLabelText('Open inspector')).toBeNull();
   });
 

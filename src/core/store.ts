@@ -95,6 +95,11 @@ export class InspectorStore {
     this.emit();
   }
 
+  clearNetwork(): void {
+    this.state = { ...this.state, network: [] };
+    this.emit();
+  }
+
   pushAction(entry: ActionLogEntry): void {
     this.state = {
       ...this.state,

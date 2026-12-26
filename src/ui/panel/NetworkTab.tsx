@@ -1,318 +1,38 @@
-import { memo, useState } from 'react';
-import type { ReactElement } from 'react';
-import {
-  FlatList,
-  ScrollView,
-  Text,
-  TouchableOpacity,
-  View,
-} from 'react-native';
+import { memo, useMemo, useState } from 'react';
+import type { ReactElement, ReactNode } from 'react';
+import { FlatList, View } from 'react-native';
+import { NETWORK_ENTRY_ID_KEY } from '../../core';
 import type { InspectorState } from '../../core';
-import type { NetworkGraphqlInfo, NetworkLogEntry } from '../../core/types';
-import { graphqlDetails, operationLabel } from '../../modules/network/graphql';
-import { Row } from './Row';
-import { CopyButton } from './CopyButton';
-import { usePanelStyles } from './styles';
-import { useSelection, type SelectionProps } from './useSelection';
-import type { Theme } from '../theme';
+import type { NetworkLogEntry, TimelineEvent } from '../../core/types';
+import { operationLabel } from '../../modules/network/graphql';
 import { useScrollToNewest } from '../replay/useScrollToNewest';
 import type { ReplayView } from '../replay/view';
-import { ReplayNote } from './ReplayNote';
+import { EmptyState } from './EmptyState';
+import { formatDuration } from './duration';
+import { LargeTitle } from './LargeTitle';
+import { RequestDetail } from './RequestDetail';
+import { isFailedRequest } from './requestInfo';
+import { RequestRow } from './RequestRow';
+import { SearchField } from './SearchField';
+import { SegmentSwitch } from './SegmentSwitch';
+import { WideRowSeparator, useListHead } from './sectionParts';
+import { themed } from './themed';
+import { useSelection, type SelectionProps } from './useSelection';
 
-/**
- * Entries are recorded on completion, so a missing status means no response.
- * A GraphQL server answers 200 with `errors`, which is a failure too.
- */
-export function isFailedRequest(entry: NetworkLogEntry): boolean {
-  return (
-    entry.status === undefined ||
-    entry.status >= 400 ||
-    (entry.graphql?.errors ?? 0) > 0
-  );
-}
+export { isFailedRequest, splitUrl } from './requestInfo';
+
+const useStyles = themed(() => ({
+  fill: { flex: 1 },
+  head: { paddingHorizontal: 16 },
+  content: { paddingHorizontal: 16, paddingBottom: 24 },
+}));
+
+type Filter = 'all' | 'failed' | 'graphql';
+
+const NO_PENDING: readonly NetworkLogEntry[] = [];
 
 const isGraphql = (entry: NetworkLogEntry): boolean =>
   entry.graphql !== undefined;
-
-function statusColor(status: number | undefined, theme: Theme): string {
-  if (status === undefined || status >= 400) {
-    return theme.bad;
-  }
-  if (status >= 300) {
-    return theme.warn;
-  }
-  return theme.good;
-}
-
-function body(value: unknown): string | null {
-  if (value === undefined || value === null || value === '') {
-    return null;
-  }
-  return typeof value === 'string' ? value : JSON.stringify(value, null, 2);
-}
-
-export function splitUrl(url: string): { host: string; path: string } {
-  const match = /^[a-z][a-z\d+.-]*:\/\/([^/?#]*)(.*)$/i.exec(url);
-  if (!match) {
-    return { host: '', path: url };
-  }
-  return { host: match[1] ?? '', path: match[2] || '/' };
-}
-
-const shellQuote = (text: string): string => `'${text.replace(/'/g, `'\\''`)}'`;
-
-function headerLines(
-  headers: Record<string, string> | undefined,
-): string | null {
-  if (!headers) {
-    return null;
-  }
-  const lines = Object.entries(headers).map(
-    ([name, value]) => `${name}: ${value}`,
-  );
-  return lines.length > 0 ? lines.join('\n') : null;
-}
-
-function asCurl(entry: NetworkLogEntry): string {
-  const parts = [`curl -X ${entry.method} ${shellQuote(entry.url)}`];
-  for (const [name, value] of Object.entries(entry.requestHeaders ?? {})) {
-    parts.push(`  -H ${shellQuote(`${name}: ${value}`)}`);
-  }
-  const req = body(entry.requestBody);
-  if (req) {
-    parts.push(`  -d ${shellQuote(req)}`);
-  }
-  return parts.join(' \\\n');
-}
-
-function GraphqlSection({
-  entry,
-  info,
-  pending,
-}: {
-  entry: NetworkLogEntry;
-  info: NetworkGraphqlInfo;
-  /** Not answered at the shown moment, so its errors are not known yet. */
-  pending: boolean;
-}): ReactElement {
-  const { styles } = usePanelStyles();
-  const { hash, message } = graphqlDetails(entry, info);
-  return (
-    <>
-      <Text style={styles.sectionTitle}>GraphQL</Text>
-      <Row label="operation" value={operationLabel(info)} />
-      {info.field !== undefined && info.field !== info.name ? (
-        <Row label="field" value={info.field} />
-      ) : null}
-      {info.count > 1 ? (
-        <Row label="operations" value={String(info.count)} />
-      ) : null}
-      {info.persisted ? <Row label="persisted" value={hash ?? 'yes'} /> : null}
-      {info.upload ? <Row label="upload" value="multipart" /> : null}
-      {!pending && info.errors !== undefined ? (
-        <Row label="errors" value={String(info.errors)} />
-      ) : null}
-      {!pending && info.errorCode !== undefined ? (
-        <Row label="error code" value={info.errorCode} />
-      ) : null}
-      {!pending && message !== undefined ? (
-        <Row label="message" value={message} />
-      ) : null}
-    </>
-  );
-}
-
-function NetworkDetail({
-  entry,
-  onBack,
-  pendingMs,
-  saved = false,
-}: {
-  entry: NetworkLogEntry;
-  onBack: () => void;
-  /** Elapsed at the shown moment, when the request has not finished by it. */
-  pendingMs?: number;
-  /** Shown from a saved session, which keeps no headers or bodies. */
-  saved?: boolean;
-}): ReactElement {
-  const { styles, theme } = usePanelStyles();
-  const req = body(entry.requestBody);
-  const res = body(entry.responseBody);
-  const reqHeaders = headerLines(entry.requestHeaders);
-  const resHeaders = headerLines(entry.responseHeaders);
-  return (
-    <View>
-      <TouchableOpacity
-        accessibilityRole="button"
-        onPress={onBack}
-        style={styles.back}
-      >
-        <Text style={styles.backText}>‹ Back to network</Text>
-      </TouchableOpacity>
-      <Row label="method" value={entry.method} />
-      <Row label="url" value={entry.url} />
-      <Row
-        label="status"
-        value={
-          pendingMs !== undefined
-            ? 'pending'
-            : entry.status !== undefined
-              ? String(entry.status)
-              : 'no response'
-        }
-      />
-      {pendingMs !== undefined ? (
-        <Row label="duration" value={`${pendingMs} ms so far`} />
-      ) : entry.durationMs !== undefined ? (
-        <Row label="duration" value={`${Math.round(entry.durationMs)} ms`} />
-      ) : null}
-
-      {entry.graphql ? (
-        <GraphqlSection
-          entry={entry}
-          info={entry.graphql}
-          pending={pendingMs !== undefined}
-        />
-      ) : null}
-
-      {saved ? (
-        <ReplayNote>
-          Headers and bodies are not saved with a session.
-        </ReplayNote>
-      ) : (
-        <>
-          <Text style={styles.sectionTitle}>cURL</Text>
-          <View style={styles.codeBlock}>
-            <Text style={styles.codeText} selectable>
-              {asCurl(entry)}
-            </Text>
-          </View>
-          <CopyButton label="Copy cURL" getText={() => asCurl(entry)} />
-        </>
-      )}
-
-      {!saved && reqHeaders ? (
-        <>
-          <Text style={styles.sectionTitle}>Request headers</Text>
-          <View style={styles.codeBlock}>
-            <Text style={styles.codeText} selectable>
-              {reqHeaders}
-            </Text>
-          </View>
-        </>
-      ) : null}
-
-      {!saved && req ? (
-        <>
-          <Text style={styles.sectionTitle}>Request body</Text>
-          <View style={styles.codeBlock}>
-            <Text style={styles.codeText} selectable>
-              {req}
-            </Text>
-          </View>
-        </>
-      ) : null}
-
-      {!saved && pendingMs === undefined && resHeaders ? (
-        <>
-          <Text style={styles.sectionTitle}>Response headers</Text>
-          <View style={styles.codeBlock}>
-            <Text style={styles.codeText} selectable>
-              {resHeaders}
-            </Text>
-          </View>
-        </>
-      ) : null}
-
-      {saved ? null : pendingMs !== undefined ? (
-        <Text style={styles.empty}>No response yet at this moment.</Text>
-      ) : res ? (
-        <>
-          <Text style={styles.sectionTitle}>Response body</Text>
-          <View style={styles.codeBlock}>
-            <Text style={styles.codeText} selectable>
-              {res}
-            </Text>
-          </View>
-        </>
-      ) : (
-        <Text style={[styles.empty, { color: theme.muted }]}>
-          No response body captured.
-        </Text>
-      )}
-    </View>
-  );
-}
-
-const NetworkRow = memo(function NetworkRow({
-  entry,
-  onSelect,
-  pendingMs,
-}: {
-  entry: NetworkLogEntry;
-  onSelect: (id: string) => void;
-  pendingMs?: number;
-}): ReactElement {
-  const { styles, theme } = usePanelStyles();
-  const { host, path } = splitUrl(entry.url);
-  const graphql = entry.graphql;
-  const message =
-    graphql && pendingMs === undefined
-      ? graphqlDetails(entry, graphql).message
-      : undefined;
-  return (
-    <TouchableOpacity
-      accessibilityRole="button"
-      onPress={() => onSelect(entry.id)}
-      style={styles.netRow}
-    >
-      <View style={styles.methodChip}>
-        <Text style={styles.methodText}>{entry.method}</Text>
-      </View>
-      <View style={styles.netUrlCol}>
-        <Text style={styles.netUrl} numberOfLines={1} ellipsizeMode="middle">
-          {graphql ? operationLabel(graphql) : path}
-        </Text>
-        {graphql || host ? (
-          <Text style={styles.netHost} numberOfLines={1}>
-            {graphql ? `${host}${path.split(/[?#]/)[0]}` : host}
-            {graphql?.upload ? ' · upload' : ''}
-          </Text>
-        ) : null}
-        {message !== undefined ? (
-          <Text
-            style={[styles.netHost, { color: theme.bad }]}
-            numberOfLines={1}
-          >
-            {message}
-          </Text>
-        ) : null}
-      </View>
-      {pendingMs !== undefined ? (
-        <Text style={styles.netMeta}>{pendingMs}ms so far</Text>
-      ) : entry.durationMs !== undefined ? (
-        <Text style={styles.netMeta}>{Math.round(entry.durationMs)}ms</Text>
-      ) : null}
-      <Text
-        style={[
-          styles.netStatus,
-          {
-            color:
-              pendingMs !== undefined
-                ? theme.muted
-                : isFailedRequest(entry)
-                  ? theme.bad
-                  : statusColor(entry.status, theme),
-          },
-        ]}
-      >
-        {pendingMs !== undefined ? 'pending' : (entry.status ?? 'ERR')}
-      </Text>
-    </TouchableOpacity>
-  );
-});
-
-const NO_PENDING: readonly NetworkLogEntry[] = [];
 
 /** Time since the request started, when it was still running at the moment. */
 function elapsed(
@@ -325,41 +45,67 @@ function elapsed(
     : undefined;
 }
 
-/**
- * Captured HTTP requests: virtualized list with method, status and timing;
- * tap for request/response bodies. Owns its scrolling.
- */
-const FILTERS = [
-  { key: 'all', label: 'All' },
-  { key: 'failed', label: 'Failed' },
-  { key: 'graphql', label: 'GraphQL' },
-] as const;
+/** The screen each request finished on, by entry id. */
+function screensByEntry(
+  events: readonly TimelineEvent[],
+): ReadonlyMap<string, string> {
+  const screens = new Map<string, string>();
+  for (const event of events) {
+    const id = event.data?.[NETWORK_ENTRY_ID_KEY];
+    if (typeof id === 'string' && event.screen) {
+      screens.set(id, event.screen);
+    }
+  }
+  return screens;
+}
 
-function NetworkTabBase({
+function summary(
+  finished: readonly NetworkLogEntry[],
+  waiting: number,
+): string | undefined {
+  const count = finished.length + waiting;
+  if (count === 0) {
+    return undefined;
+  }
+  const total = `${count} ${count === 1 ? 'request' : 'requests'}`;
+  let sum = 0;
+  let timed = 0;
+  for (const { durationMs } of finished) {
+    if (durationMs !== undefined) {
+      sum += durationMs;
+      timed += 1;
+    }
+  }
+  return timed > 0
+    ? `${total} · ${formatDuration(Math.round(sum / timed))} average`
+    : total;
+}
+
+function RequestList({
   state,
-  search = '',
+  search,
+  onSearchChange,
   view,
-  pending = NO_PENDING,
+  pending,
   t,
-  ...selection
+  filter,
+  onFilterChange,
+  onSelect,
+  switcher,
 }: {
   state: InspectorState;
-  search?: string;
+  search: string;
+  onSearchChange?: (text: string) => void;
   view?: ReplayView;
-  /** Requests started by the shown moment and not finished at it. */
-  pending?: readonly NetworkLogEntry[];
-  /** The shown moment; needed only with `pending`. */
+  pending: readonly NetworkLogEntry[];
   t?: number;
-} & SelectionProps): ReactElement {
-  const { styles } = usePanelStyles();
-  const [filter, setFilter] = useState<(typeof FILTERS)[number]['key']>('all');
-  const [selectedId, setSelectedId] = useSelection(
-    selection,
-    (id) =>
-      state.network.some((e) => e.id === id) ||
-      pending.some((e) => e.id === id),
-  );
-
+  filter: Filter;
+  onFilterChange: (filter: Filter) => void;
+  onSelect: (id: string) => void;
+  switcher?: ReactNode;
+}): ReactElement {
+  const { styles } = useStyles();
+  const placeHead = useListHead();
   const query = search.trim().toLowerCase();
   const matches = (e: NetworkLogEntry): boolean =>
     query === '' ||
@@ -384,98 +130,155 @@ function NetworkTabBase({
           .filter(matches)
           .reverse();
   const rows = [...waiting, ...finished];
-  const filters = FILTERS.filter(
-    (option) =>
-      option.key !== 'graphql' ||
-      filter === 'graphql' ||
-      state.network.some(isGraphql) ||
-      pending.some(isGraphql),
+  const empty = state.network.length === 0 && pending.length === 0;
+  const failed = state.network.filter(isFailedRequest).length;
+  const segments: Array<{ key: Filter; label: string }> = [
+    { key: 'all', label: 'All' },
+    { key: 'failed', label: failed > 0 ? `Failed · ${failed}` : 'Failed' },
+  ];
+  if (
+    filter === 'graphql' ||
+    state.network.some(isGraphql) ||
+    pending.some(isGraphql)
+  ) {
+    segments.push({ key: 'graphql', label: 'GraphQL' });
+  }
+  const screens = useMemo(
+    () => screensByEntry(state.timeline),
+    [state.timeline],
   );
 
   const list = useScrollToNewest<NetworkLogEntry>(view, rows[0]?.id);
+
+  const head = placeHead(
+    <View style={styles.head}>
+      <LargeTitle
+        title="Network"
+        subtitle={summary(state.network, pending.length)}
+      />
+      {onSearchChange ? (
+        <SearchField
+          testID="inspector-network-search"
+          placeholder="Search requests…"
+          value={search}
+          onChangeText={onSearchChange}
+        />
+      ) : null}
+      {switcher}
+      {empty ? null : (
+        <SegmentSwitch<Filter>
+          testID="inspector-network-filter"
+          segments={segments}
+          value={filter}
+          onChange={onFilterChange}
+        />
+      )}
+    </View>,
+  );
+
+  return (
+    <View style={styles.fill}>
+      {head.above}
+      <FlatList
+        ref={list}
+        style={styles.fill}
+        contentContainerStyle={styles.content}
+        data={rows}
+        keyExtractor={(entry) => entry.id}
+        renderItem={({ item }) => (
+          <RequestRow
+            entry={item}
+            screen={screens.get(item.id)}
+            onSelect={onSelect}
+            pendingMs={elapsed(item, t, pending)}
+          />
+        )}
+        ItemSeparatorComponent={WideRowSeparator}
+        initialNumToRender={20}
+        windowSize={7}
+        maxToRenderPerBatch={20}
+        keyboardShouldPersistTaps="handled"
+        ListHeaderComponent={head.inside}
+        ListEmptyComponent={
+          <EmptyState
+            message={
+              empty
+                ? !view
+                  ? 'No requests captured yet. `fetch` and XMLHttpRequest are logged automatically.'
+                  : view.previous && view.total.network === 0
+                    ? 'No network requests in this saved session. Finished requests are on the Timeline screen.'
+                    : !view.previous && !view.present.network
+                      ? 'Network capture is off.'
+                      : 'No requests before this moment.'
+                : filter === 'failed' && query === ''
+                  ? 'No failed requests.'
+                  : filter === 'graphql' && query === ''
+                    ? 'No GraphQL requests.'
+                    : 'No requests match this search.'
+            }
+          />
+        }
+      />
+    </View>
+  );
+}
+
+/**
+ * Captured HTTP requests: virtualized list with method, status and timing;
+ * tap for request/response bodies. Owns its scrolling.
+ */
+function NetworkTabBase({
+  state,
+  search = '',
+  onSearchChange,
+  view,
+  pending = NO_PENDING,
+  t,
+  switcher,
+  ...selection
+}: {
+  state: InspectorState;
+  search?: string;
+  onSearchChange?: (text: string) => void;
+  view?: ReplayView;
+  /** Requests started by the shown moment and not finished at it. */
+  pending?: readonly NetworkLogEntry[];
+  /** The shown moment; needed only with `pending`. */
+  t?: number;
+  /** Drawn under the search field of the list. */
+  switcher?: ReactNode;
+} & SelectionProps): ReactElement {
+  const [filter, setFilter] = useState<Filter>('all');
+  const [selectedId, setSelectedId] = useSelection(
+    selection,
+    (id) =>
+      state.network.some((e) => e.id === id) ||
+      pending.some((e) => e.id === id),
+  );
 
   const selected = selectedId
     ? (state.network.find((e) => e.id === selectedId) ??
       pending.find((e) => e.id === selectedId))
     : undefined;
-  if (selected) {
-    return (
-      <ScrollView
-        style={[styles.body, styles.bodyFill]}
-        contentContainerStyle={styles.bodyInner}
-      >
-        <NetworkDetail
-          entry={selected}
-          onBack={() => setSelectedId(null)}
-          pendingMs={elapsed(selected, t, pending)}
-          saved={view?.previous}
-        />
-      </ScrollView>
-    );
-  }
-
-  return (
-    <FlatList
-      ref={list}
-      style={[styles.body, styles.bodyFill]}
-      contentContainerStyle={styles.bodyInner}
-      data={rows}
-      keyExtractor={(entry) => entry.id}
-      renderItem={({ item }) => (
-        <NetworkRow
-          entry={item}
-          onSelect={setSelectedId}
-          pendingMs={elapsed(item, t, pending)}
-        />
-      )}
-      initialNumToRender={20}
-      windowSize={7}
-      maxToRenderPerBatch={20}
-      keyboardShouldPersistTaps="handled"
-      ListHeaderComponent={
-        state.network.length === 0 && pending.length === 0 ? undefined : (
-          <View style={styles.filterRow}>
-            {filters.map((option) => (
-              <TouchableOpacity
-                key={option.key}
-                accessibilityRole="button"
-                accessibilityState={{ selected: filter === option.key }}
-                onPress={() => setFilter(option.key)}
-                style={[
-                  styles.chip,
-                  filter === option.key && styles.chipActive,
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.chipText,
-                    filter === option.key && styles.chipTextActive,
-                  ]}
-                >
-                  {option.label}
-                </Text>
-              </TouchableOpacity>
-            ))}
-          </View>
-        )
-      }
-      ListEmptyComponent={
-        <Text style={styles.empty}>
-          {state.network.length === 0 && pending.length === 0
-            ? !view
-              ? 'No requests captured yet. `fetch` and XMLHttpRequest are logged automatically.'
-              : view.previous && view.total.network === 0
-                ? 'No network requests in this saved session. Finished requests are on the Timeline tab.'
-                : !view.previous && !view.present.network
-                  ? 'Network capture is off.'
-                  : 'No requests before this moment.'
-            : filter === 'failed' && query === ''
-              ? 'No failed requests.'
-              : filter === 'graphql' && query === ''
-                ? 'No GraphQL requests.'
-                : 'No requests match this search.'}
-        </Text>
-      }
+  return selected ? (
+    <RequestDetail
+      entry={selected}
+      events={state.timeline}
+      pendingMs={elapsed(selected, t, pending)}
+      saved={view?.previous}
+    />
+  ) : (
+    <RequestList
+      state={state}
+      search={search}
+      onSearchChange={onSearchChange}
+      view={view}
+      pending={pending}
+      t={t}
+      filter={filter}
+      onFilterChange={setFilter}
+      onSelect={setSelectedId}
+      switcher={switcher}
     />
   );
 }

@@ -112,6 +112,8 @@ export function useReplay(
   live: InspectorState,
   previous: ParsedSession | null,
   onSwitch?: () => void,
+  /** Reads the state at the moment of pausing, when `live` may lag behind. */
+  latest?: () => InspectorState,
 ): UseReplay {
   const [held, setHeld] = useState<Held | null>(null);
   const [committed, setCommitted] = useState<number | null>(null);
@@ -192,10 +194,11 @@ export function useReplay(
 
   const pause = useCallback(() => {
     if (held === null) {
-      setHeld({ mode: 'paused', base: live, at: Date.now() });
+      const base = latest ? latest() : live;
+      setHeld({ mode: 'paused', base, at: Date.now() });
       setCommitted(null);
     }
-  }, [held, live]);
+  }, [held, live, latest]);
   const goLive = useCallback(() => {
     if (held === null) {
       return;

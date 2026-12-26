@@ -54,18 +54,33 @@ badge** floats over the app, and tapping it opens the panel.
 | <img src="docs/screenshots/ios-timeline.png" width="240" alt="Timeline tab"><br><sub><b>Timeline</b> — everything in one log,<br>with cause correlation</sub> | <img src="docs/screenshots/ios-network.png" width="240" alt="Network tab"><br><sub><b>Network</b> — every request,<br>captured natively</sub> | <img src="docs/screenshots/ios-taps.png" width="240" alt="Taps tab"><br><sub><b>Taps</b> — tap→response latency,<br>auto-captured</sub> |
 | <img src="docs/screenshots/ios-perf.png" width="240" alt="Perf tab"><br><sub><b>Perf</b> — JS/UI FPS, CPU, memory,<br>renders</sub> | <img src="docs/screenshots/ios-screens.png" width="240" alt="Screens tab"><br><sub><b>Screens</b> — every screen scored<br>0–100, with its problems</sub> | <img src="docs/screenshots/ios-storage.png" width="240" alt="Storage tab"><br><sub><b>Storage</b> — browse & edit<br>AsyncStorage / MMKV</sub> |
 
-| Tab | What it shows |
+The panel opens on an **Overview**: live UI and JS FPS, CPU and memory, the
+session time and current screen, and one row per section with its current value
+(failed requests, problems, worst screen and so on). A row opens the section,
+and the back button returns.
+
+| Section | What it shows |
 |---|---|
-| **Timeline** | Time-ordered log of actions, navigation, renders, network, FPS drops, memory and errors. Tap an FPS drop → **cause correlation** tells you what likely caused it. |
-| **Network** | Every request with method, status, duration, **bodies and headers**, and a copyable cURL. Captured **natively** (NSURLProtocol / OkHttp interceptor) when the native module is installed, XHR patch otherwise. Secrets are [redacted](#network-capture). [WebSocket connections and frames](#websockets) have their own segment. |
-| **Logs** | Every `console.log` / `info` / `debug` / `warn` / `error`, newest first, with level filter and search. Tap a line for the full message and a copy button. Warnings and errors count on the tab. |
-| **Taps** | Tap→response latency for **every pressable**, automatically — labels from `testID` / text, timing from the native touch timestamp to the next presented frame. RAIL-coded: <100 ms good, >300 ms sluggish. |
-| **Perf** | Live JS & UI-thread FPS, CPU, RSS memory, JS heap, jank — plus per-component render stats (count, avg, worst) in development builds. |
-| **Screens** | Per-screen score **0–100** with the concrete problems: slow load, FPS drops, slow renders (development builds), memory growth, slow requests, slow taps. |
+| **Timeline** | Time-ordered log of actions, navigation, renders, network, FPS drops, memory and errors, filtered by All / Warnings / Errors. Tap an FPS drop → **cause correlation** tells you what likely caused it. A network event links to its request with **Open request**. |
+| **Network** | Every request with method, status, duration, **bodies and headers**, and a copyable cURL, filtered by All / Failed / GraphQL. Captured **natively** (NSURLProtocol / OkHttp interceptor) when the native module is installed, XHR patch otherwise. Secrets are [redacted](#network-capture). [WebSocket connections and frames](#websockets) are under **Sockets**. |
+| **Logs** | Every `console.log` / `info` / `debug` / `warn` / `error`, newest first, with level filter, search and **Copy all**. Tap a line for the full message and a copy button. The overview counts warnings and errors. |
+| **Taps** | Tap→response latency for **every pressable**, automatically — labels from `testID` / text, timing from the native touch timestamp to the next presented frame. Average, worst and the slow count, then each tap, colour-coded from 100 ms (warning) and 300 ms (sluggish). |
 | **Push** | Notifications your handlers report with [`trackPush`](#push-log): received, opened and dismissed, with title, body and data. |
-| **Storage** | Key/value browser for AsyncStorage / MMKV / anything: search, pretty-printed JSON, edit, delete, clear. |
+| **Performance** | Live JS & UI-thread FPS with a chart, CPU, RSS memory, JS heap, jank — plus per-component render stats (count, avg, worst) in development builds. |
+| **Screens** | Per-screen score **0–100**, slowest first, with the concrete problems: slow load, FPS drops, slow renders (development builds), memory growth, slow requests, slow taps. |
 | **Startup** | Time-to-interactive and custom marks (`AppInspector.mark('cache-ready')`). |
-| **Settings** | Pause live updates, open the previous session, share the session (native share sheet), clear, hide the badge. |
+| **Storage** | Key/value browser for AsyncStorage / MMKV / anything: search, pretty-printed JSON, edit, delete, clear all. |
+| **Settings** | Turn live updates off, open the previous session (also offered on the overview), share the session (native share sheet), clear the session, hide the badge, choose the appearance. |
+
+**Clear** at the top right of Timeline, Network, Sockets, Logs and Taps empties
+that list only, while live. Taps are Timeline events, so clearing the Timeline
+empties Taps too, and clearing Taps removes those rows from the Timeline.
+**Settings → Clear session** removes everything.
+
+**Appearance** (System, Light or Dark) applies to the panel and the badge and
+lasts until the app restarts. The status bar keeps the style your app set, so
+its icons can disappear against the panel when the two differ. On iOS, a system
+theme change made while the panel is open shows the next time you open it.
 
 Everything above is captured automatically — network, errors (`console.error`
 / uncaught), FPS/CPU/memory, renders, taps. You only add calls for what the
@@ -81,10 +96,10 @@ All props are optional:
   enabled={__DEV__}            // false → children render untouched, zero overhead
   navigationRef={navRef}       // React Navigation ref → automatic screen tracking
   storage={AsyncStorage}       // save the session → readable after a crash/relaunch
-  storages={[mmkvAdapter(kv)]} // extra stores for the Storage tab
+  storages={[mmkvAdapter(kv)]} // extra stores for the Storage section
   badge={true}                 // floating FPS badge (drag to any corner)
   badgeCorner="bottom-left"
-  initialTab="timeline"        // or 'network', 'logs', 'push', …
+  initialTab="overview"        // default; or 'timeline', 'network', 'logs', 'push', …
   autoCaptureTaps={true}
   profileRoot={true}           // root render profiler (id "App")
   modules={{ network: true, errors: true, logs: true, performance: true, slowScreens: true }}
@@ -93,6 +108,47 @@ All props are optional:
   onProblem={report}           // FPS drops, freezes, memory jumps, slow renders and taps
 />
 ```
+
+`initialTab` also takes `interactions` (Taps), `performance`, `screens`,
+`storage`, `startup` and `settings`. A section opens with the overview behind
+it, so back still leads there. **The default was `timeline` before 0.4.0.**
+
+### Theme
+
+The panel follows the system light or dark scheme. To force your own colours,
+wrap `InspectorRoot` in `ThemeProvider`; Appearance is then hidden in Settings.
+
+```tsx
+import { ThemeProvider, type Theme } from 'react-native-app-inspector';
+
+const theme: Theme = {
+  scheme: 'light',
+  bg: '#ffffff',
+  surface: '#f4f4f5',
+  divider: '#e4e4e7',
+  text: '#18181b',
+  muted: '#52525b',
+  faint: '#a1a1aa',
+  accent: '#7c3aed',
+  accentText: '#ffffff',
+  accentSoft: '#ede9fe',
+  good: '#15803d',
+  warn: '#b45309',
+  bad: '#b91c1c',
+  badSoft: '#fee2e2',
+};
+
+<ThemeProvider value={theme}>
+  <InspectorRoot>{/* … */}</InspectorRoot>
+</ThemeProvider>;
+```
+
+The fields above are required. The panel also reads optional ones, each taken
+from the fields above when missing (`shadow` is black): `groupedBg`, `listBg`, `card`,
+`cardOnList`, `label`, `secondary`, `separator`, `statDivider`, `link`,
+`primary`, `primaryText`, `goodText`, `warnText`, `warnDot`, `badText`,
+`neutralDot`, `chevron`, `field`, `fieldGrouped`, `iconTile`, `switchOn`,
+`segmentActive` and `shadow`.
 
 ## Network capture
 
@@ -125,7 +181,7 @@ never reach the panel, the export or a persisted session:
   as `[file]`), inside JSON in a query parameter or form field such as
   `variables=`, and inside GraphQL `variables` sent as a JSON string.
   A value written into the query text itself (`login(password: "…")`) is not
-  masked in the Network tab: pass secrets as variables;
+  masked in the Network section: pass secrets as variables;
 - `Bearer …` text and JWTs anywhere in a body, whatever the key. `Basic …`
   outside a header is not masked.
 
@@ -139,14 +195,14 @@ never reach the panel, the export or a persisted session:
 ### GraphQL
 
 A request that carries a GraphQL operation is titled by it in the Network
-tab (`query GetCart`, `mutation Save +2` for a batch of three), with the
+section (`query GetCart`, `mutation Save +2` for a batch of three), with the
 endpoint below and a **GraphQL** filter. The detail view has a GraphQL
 section: operation, first field, number of operations, errors and the first
 error message. Nothing to configure; it needs `captureBodies`, except
 for `GET` requests.
 
 A GraphQL server answers `200` with an `errors` array, so a response with
-errors counts as **failed**: it shows in the Failed filter, in the tab count
+errors counts as **failed**: it shows in the Failed filter, in the overview count
 and in red. A persisted-query miss (`PersistedQueryNotFound` or
 `PersistedQueryNotSupported`), which the client answers by sending the query
 again, is not an error. A response larger than `maxBodyBytes` is cut and not
@@ -195,7 +251,7 @@ module.
 ## Console logs
 
 With `modules.logs` on (the default) the five `console` methods are wrapped and
-every call is kept in the Logs tab, in the same order and with the arguments
+every call is kept in the Logs section, in the same order and with the arguments
 formatted the way a console would. The original method still runs, so Metro
 and the device log are unchanged. While `modules.errors` is on, `warn` and
 `error` also go on the Timeline.
@@ -217,7 +273,7 @@ and the device log are unchanged. While `modules.errors` is on, `warn` and
 
 The library cannot see notifications by itself (no native hooks, no extra
 dependency), so report them from your own handlers. Each call adds one row to
-the Push tab and a "Push received / opened / dismissed" line to the Timeline:
+the Push section and a "Push received / opened / dismissed" line to the Timeline:
 
 ```ts
 AppInspector.trackPush({
@@ -424,7 +480,7 @@ call `AppInspector.trackNavigation('Checkout')` yourself or wrap screens in
 </details>
 
 <details>
-<summary><b>Storage tab — AsyncStorage, MMKV, custom stores</b></summary>
+<summary><b>Storage — AsyncStorage, MMKV, custom stores</b></summary>
 
 ```tsx
 import { asyncStorageAdapter, mmkvAdapter } from 'react-native-app-inspector';
@@ -433,7 +489,7 @@ import { asyncStorageAdapter, mmkvAdapter } from 'react-native-app-inspector';
   storages={[asyncStorageAdapter(AsyncStorage), mmkvAdapter(new MMKV())]}>
 ```
 
-Passing `storage={AsyncStorage}` alone already enables the tab for it. Any
+Passing `storage={AsyncStorage}` alone already enables the Storage section for it. Any
 object with `{ name, getAllKeys, get, set, remove }` works as a custom store.
 </details>
 
@@ -463,7 +519,7 @@ done();
 </InspectorProfiler>
 ```
 
-Its commit count / avg / worst render times show up under Perf → Renders.
+Its commit count / avg / worst render times show up under Performance → Renders.
 In a release build there are no such timings — see
 [Release builds](#release-builds).
 </details>
@@ -475,7 +531,7 @@ In a release build there are no such timings — see
 import { exportLogs, shareLogs } from 'react-native-app-inspector';
 
 const json = exportLogs(); // full snapshot as a JSON string
-await shareLogs();         // native share sheet (also in the Settings tab)
+await shareLogs();         // native share sheet (also on the overview and in Settings)
 ```
 
 `AppInspector.getPreviousSession()` returns the persisted previous session
@@ -548,16 +604,16 @@ previous?.device; previous?.startup;
 <details>
 <summary><b>Replay — scrub the session, or open the previous one</b></summary>
 
-**Pause** in the panel header freezes the session and turns the status card
-into a scrubber: drag along the track, or use the ‹ › buttons to jump between
-events. The Timeline, Network, Logs, Taps, Push and Perf tabs show the state
-at that moment — the events and requests so far, the latest FPS and memory
-sample before it, requests still in flight as `pending`. **Go live** returns. The
-ticks on the track mark crashes, problems and screen changes; tapping near
-one snaps to it.
+The **Live** pill at the top of the panel freezes the session and adds a
+replay card at the bottom: drag along the track, or use the ‹ › buttons to jump
+between events. Timeline, Network, Logs, Taps, Push and Performance show the
+state at that moment — the events and requests so far, the latest FPS and
+memory sample before it, requests still in flight as `pending`. Tap the pill
+again to go live. The ticks on the track mark crashes, problems and screen
+changes; tapping near one snaps to it. **Settings → Live updates** does the same.
 
 With `storage` set, **Settings → Previous session** opens the session saved
-by the last launch in the same scrubber, and the Timeline offers it in a
+by the last launch in the same scrubber, and the overview offers it in a
 banner when that session ended in a crash. It reads the saved session only:
 nothing is replayed into the live timeline, and the live session keeps
 recording underneath.
@@ -567,7 +623,7 @@ console lines, push metadata, WebSocket connection metadata, screens, device
 and startup, as described under Previous session above. Socket frames,
 bodies, headers and cURL are not saved, and a request still pending when the
 app died is not recorded, so the last seconds show finished requests only. A
-session saved by 0.3.x has the timeline only; the other tabs say so. A saved
+session saved by 0.3.x has the timeline only; the other sections say so. A saved
 session ends at its last save, so a native crash or a kill after that is not
 in it. **Clear session** deletes it.
 </details>
@@ -673,7 +729,7 @@ src/
                websocket, actions, errors, interactions, taps, navigation,
                storage, persistence, push, console, problems, deviceInfo
   native/      bridge to the iOS/Android native module
-  ui/          badge, modal, tabs
+  ui/          badge, modal, panel screens
   export/      snapshot + serialization
 ios/ android/  native metrics + network capture
 ```

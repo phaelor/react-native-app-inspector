@@ -29,6 +29,10 @@ export function filterSocketIds(
   return ids;
 }
 
+/** Only whitespace and control characters: a row would look blank. */
+// eslint-disable-next-line no-control-regex
+const INVISIBLE = /^[\s\u0000-\u001f\u007f-\u009f]+$/;
+
 export function frameSummary(frame: SocketFrame): string {
   if (frame.auth !== undefined) {
     const name = frame.auth ? ` · ${frame.auth}` : '';
@@ -40,6 +44,9 @@ export function frameSummary(frame: SocketFrame): string {
   // Missing, not empty: payloads are not captured.
   if (frame.preview === undefined) {
     return `text ${frame.bytes} bytes`;
+  }
+  if (frame.preview && INVISIBLE.test(frame.preview)) {
+    return `text ${frame.bytes} bytes, not printable`;
   }
   return frame.preview || '(empty)';
 }

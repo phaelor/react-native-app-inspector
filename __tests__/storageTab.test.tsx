@@ -102,7 +102,7 @@ describe('<StorageTab />', () => {
     const store = setup({ doomed: 'x', kept: 'y' });
     const { findByText, queryByText } = render(<StorageTab />);
     fireEvent.press(await findByText('doomed'));
-    fireEvent.press(await findByText('Delete'));
+    fireEvent.press(await findByText('Delete key'));
     expect(alert).toHaveBeenCalledWith(
       'Delete key?',
       'doomed',

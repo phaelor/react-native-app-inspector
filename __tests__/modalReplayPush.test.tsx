@@ -7,6 +7,7 @@ import {
   resetController,
   seedPreviousSession,
 } from './helpers/previousSession';
+import { openSection, renderedText } from './helpers/shell';
 
 function entry(over: Partial<PushLogEntry> & { id: string }): PushLogEntry {
   return {
@@ -80,10 +81,10 @@ describe('Push tab as of the cursor', () => {
     arrange();
     press('inspector-pause-toggle');
     fireEvent.press(screen.getByText('Second'));
-    expect(screen.getByText('‹ Back to notifications')).toBeTruthy();
+    expect(screen.getByLabelText('Back to Push')).toBeTruthy();
     press('inspector-scrubber-prev');
     press('inspector-scrubber-prev');
-    expect(screen.queryByText('‹ Back to notifications')).toBeNull();
+    expect(screen.queryByLabelText('Back to Push')).toBeNull();
     expect(screen.getByText('First')).toBeTruthy();
   });
 
@@ -114,9 +115,9 @@ describe('Push tab over a saved session', () => {
     });
     add({ id: 'live', title: 'LivePush' });
     render(<InspectorModal visible />);
-    fireEvent.press(screen.getByText('Settings'));
+    openSection('settings');
     press('inspector-previous-session-row');
-    fireEvent.press(screen.getByText('Push'));
+    openSection('push');
   };
 
   it('lists the saved notifications without their text', async () => {
@@ -136,7 +137,7 @@ describe('Push tab over a saved session', () => {
 
     fireEvent.press(screen.getByTestId('inspector-push-row-s1'));
     expect(screen.getByText('Title, body and data: not saved.')).toBeTruthy();
-    expect(JSON.stringify(screen.toJSON())).not.toMatch(/Secret(Title|Body)/);
+    expect(renderedText()).not.toMatch(/Secret(Title|Body)/);
 
     const session = AppInspector.getPreviousParsedSession();
     const shared = session ? exportSession(session) : '';

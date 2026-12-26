@@ -11,6 +11,7 @@ import {
   resetController,
   seedPreviousSession,
 } from './helpers/previousSession';
+import { goBack, openSection } from './helpers/shell';
 
 type EventInput = Parameters<
   ReturnType<typeof AppInspector.getTimeline>['add']
@@ -49,8 +50,21 @@ function pushSample(over: Partial<PerformanceSample>): void {
 const press = (testID: string): void => {
   fireEvent.press(screen.getByTestId(testID));
 };
-const tab = (label: string): void => {
-  fireEvent.press(screen.getByText(label));
+const SECTIONS = {
+  Timeline: 'timeline',
+  Network: 'network',
+  Logs: 'logs',
+  Taps: 'interactions',
+  Perf: 'performance',
+  Screens: 'screens',
+  Push: 'push',
+  Storage: 'storage',
+  Startup: 'startup',
+  Settings: 'settings',
+} as const;
+
+const tab = (label: keyof typeof SECTIONS): void => {
+  openSection(SECTIONS[label]);
 };
 
 afterEach(() => {
@@ -85,7 +99,7 @@ describe('<InspectorModal /> tabs as of the cursor', () => {
       severity: 'error',
       timestamp: t - 1000,
     });
-    render(<InspectorModal visible />);
+    render(<InspectorModal visible initialTab="timeline" />);
     expect(screen.queryByText(/Possible cause/)).toBeNull();
 
     press('inspector-pause-toggle');
@@ -97,7 +111,7 @@ describe('<InspectorModal /> tabs as of the cursor', () => {
     ).toBeTruthy();
     fireEvent.press(screen.getByText('Boom'));
     expect(
-      screen.getByText(/Possible cause: Cart render \(300ms\)/),
+      screen.getByText(/Possible cause: Cart render \(300 ms\)/),
     ).toBeTruthy();
   });
 
@@ -116,7 +130,7 @@ describe('<InspectorModal /> tabs as of the cursor', () => {
       severity: 'error',
       timestamp: t - 1000,
     });
-    render(<InspectorModal visible />);
+    render(<InspectorModal visible initialTab="timeline" />);
     expect(
       screen.getByText(/Possible cause: GET \/slow \(1500ms\)/),
     ).toBeTruthy();
@@ -137,7 +151,9 @@ describe('<InspectorModal /> tabs as of the cursor', () => {
     it('lists a request that was still running as pending, never as failed', () => {
       arrange();
       expect(screen.getByText('ERR')).toBeTruthy();
-      expect(screen.getByText('1')).toBeTruthy();
+      goBack();
+      expect(screen.getByText('1 failed')).toBeTruthy();
+      openSection('network');
 
       press('inspector-scrubber-prev');
       press('inspector-scrubber-prev');
@@ -149,9 +165,11 @@ describe('<InspectorModal /> tabs as of the cursor', () => {
       );
       expect(width).toBeUndefined();
       expect(screen.queryByText('ERR')).toBeNull();
-      expect(screen.queryByText('1')).toBeNull();
+      goBack();
+      expect(screen.queryByText('1 failed')).toBeNull();
+      openSection('network');
 
-      fireEvent.press(screen.getByText('Failed'));
+      fireEvent.press(screen.getByText(/^Failed/));
       expect(screen.queryByText('pending')).toBeNull();
       expect(screen.getByText('No failed requests.')).toBeTruthy();
     });
@@ -166,7 +184,7 @@ describe('<InspectorModal /> tabs as of the cursor', () => {
       expect(screen.queryByText('No response body captured.')).toBeNull();
 
       press('inspector-scrubber-prev');
-      expect(screen.queryByText(/Back to network/)).toBeNull();
+      expect(screen.queryByLabelText('Back to Network')).toBeNull();
       expect(screen.getByText('No requests before this moment.')).toBeTruthy();
     });
 
@@ -217,8 +235,8 @@ describe('<InspectorModal /> tabs as of the cursor', () => {
       fireEvent.press(screen.getByText('GraphQL'));
       expect(screen.queryByText('/plain')).toBeNull();
       fireEvent.press(screen.getByText('query GetCart'));
-      expect(screen.getByText('operation')).toBeTruthy();
-      expect(screen.queryByText('errors')).toBeNull();
+      expect(screen.getByText('Operation')).toBeTruthy();
+      expect(screen.queryByText('Errors')).toBeNull();
       expect(screen.queryByText('UNAUTHENTICATED')).toBeNull();
       expect(screen.queryByText('Not signed in')).toBeNull();
     });
@@ -227,7 +245,7 @@ describe('<InspectorModal /> tabs as of the cursor', () => {
       jest.spyOn(AppInspector, 'canCopy').mockReturnValue(true);
       arrange();
       fireEvent.press(screen.getByText('/slow'));
-      expect(screen.getByText('Copy cURL')).toBeTruthy();
+      expect(screen.getByText('Copy as cURL')).toBeTruthy();
     });
   });
 
@@ -350,7 +368,7 @@ describe('<InspectorModal /> tabs as of the cursor', () => {
     ): Promise<void> => {
       await seedPreviousSession(input);
       jest.spyOn(AppInspector, 'canCopy').mockReturnValue(true);
-      render(<InspectorModal visible />);
+      render(<InspectorModal visible initialTab="timeline" />);
       tab('Settings');
       fireEvent.press(screen.getByTestId('inspector-previous-session-row'));
     };
@@ -362,7 +380,7 @@ describe('<InspectorModal /> tabs as of the cursor', () => {
       tab('Network');
       expect(
         screen.getByText(
-          'No network requests in this saved session. Finished requests are on the Timeline tab.',
+          'No network requests in this saved session. Finished requests are on the Timeline screen.',
         ),
       ).toBeTruthy();
       tab('Perf');
@@ -436,7 +454,7 @@ describe('<InspectorModal /> tabs as of the cursor', () => {
       ).toBeTruthy();
       fireEvent.press(screen.getByText('/saved'));
       expect(screen.getByText('GET')).toBeTruthy();
-      expect(screen.queryByText('Copy cURL')).toBeNull();
+      expect(screen.queryByText('Copy as cURL')).toBeNull();
       expect(screen.queryByText('No response body captured.')).toBeNull();
       expect(
         screen.getByText('Headers and bodies are not saved with a session.'),
@@ -460,9 +478,9 @@ describe('<InspectorModal /> tabs as of the cursor', () => {
         ],
       });
       tab('Network');
-      fireEvent.press(screen.getByText('Failed'));
+      fireEvent.press(screen.getByText(/^Failed/));
       fireEvent.press(screen.getByText('mutation Pay'));
-      expect(screen.getByText('errors')).toBeTruthy();
+      expect(screen.getByText('Errors')).toBeTruthy();
       expect(
         screen.getByText('Headers and bodies are not saved with a session.'),
       ).toBeTruthy();
@@ -512,7 +530,7 @@ describe('<InspectorModal /> tabs as of the cursor', () => {
     addEvent({ type: 'lifecycle', label: 'LiveEarly', timestamp: now - 9000 });
     const timeline = AppInspector.getTimeline();
     const before = JSON.stringify(timeline.getEvents());
-    render(<InspectorModal visible />);
+    render(<InspectorModal visible initialTab="timeline" />);
 
     const correlate = jest.spyOn(AppInspector, 'correlate');
     const begin = jest.spyOn(AppInspector, 'beginInteraction');
@@ -523,8 +541,14 @@ describe('<InspectorModal /> tabs as of the cursor', () => {
     press('inspector-pause-toggle');
     press('inspector-scrubber-prev');
     fireEvent.press(screen.getByText('LiveError'));
-    fireEvent.press(screen.getByText(/Back to timeline/));
-    for (const label of ['Network', 'Taps', 'Perf', 'Screens', 'Startup']) {
+    fireEvent.press(screen.getByLabelText('Back to Timeline'));
+    for (const label of [
+      'Network',
+      'Taps',
+      'Perf',
+      'Screens',
+      'Startup',
+    ] as const) {
       tab(label);
     }
     tab('Timeline');

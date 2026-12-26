@@ -1,4 +1,5 @@
 import type { SessionDescriptor } from '../../core/stateAt';
+import type { PerformanceSample } from '../../core/types';
 
 const MONTHS = [
   'Jan',
@@ -111,6 +112,22 @@ export function secondaryReadout(
   const date = formatDate(t, now);
   const clock = `${date ? `${date} ` : ''}${formatClock(t)}`;
   return screen ? `${clock} · on ${screen}` : clock;
+}
+
+/** The third line: `57 fps · 12% CPU · 281 MB`, with only what was measured. */
+export function sampleReadout(sample: PerformanceSample | null): string | null {
+  if (!sample) {
+    return null;
+  }
+  const fps = sample.uiFps > 0 ? sample.uiFps : sample.jsFps;
+  const parts = [
+    fps > 0 ? `${fps} fps` : null,
+    sample.cpuPercent !== undefined ? `${sample.cpuPercent}% CPU` : null,
+    sample.usedMemoryMb !== undefined
+      ? `${Math.round(sample.usedMemoryMb)} MB`
+      : null,
+  ].filter((part) => part !== null);
+  return parts.length > 0 ? parts.join(' · ') : null;
 }
 
 /** What a screen reader says for the slider's value. */

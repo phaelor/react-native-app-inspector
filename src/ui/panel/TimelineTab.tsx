@@ -1,12 +1,6 @@
 import { memo, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
-import {
-  FlatList,
-  ScrollView,
-  Text,
-  TouchableOpacity,
-  View,
-} from 'react-native';
+import { FlatList, Text, View } from 'react-native';
 import type { InspectorState } from '../../core';
 import {
   DEFAULT_CORRELATION_WINDOW_MS,
@@ -14,120 +8,51 @@ import {
   latestProblem,
 } from '../../core/correlate';
 import type { TimelineEvent, TimelineSeverity } from '../../core/types';
-import { Row } from './Row';
-import { CopyButton } from './CopyButton';
-import { usePanelStyles } from './styles';
-import { useSelection, type SelectionProps } from './useSelection';
-import type { Theme } from '../theme';
 import { useScrollToNewest } from '../replay/useScrollToNewest';
 import type { ReplayView } from '../replay/view';
+import type { ResolvedTheme } from '../theme';
+import { Card } from './Card';
+import { EmptyState } from './EmptyState';
+import { sessionTime } from './formatTime';
+import { LargeTitle } from './LargeTitle';
+import { ListItem } from './ListItem';
+import { SearchField } from './SearchField';
+import { RowSeparator, useListHead } from './sectionParts';
+import { SegmentSwitch } from './SegmentSwitch';
+import { themed } from './themed';
+import { TimelineEventDetail } from './TimelineEventDetail';
+import { eventMeta } from './timelineWording';
+import { useSelection, type SelectionProps } from './useSelection';
 
-const TYPE_TAG: Record<TimelineEvent['type'], string> = {
-  lifecycle: 'LIFE',
-  action: 'ACT',
-  navigation: 'NAV',
-  render: 'RND',
-  network: 'NET',
-  fps: 'FPS',
-  memory: 'MEM',
-  error: 'ERR',
-  interaction: 'TAP',
-};
+const useStyles = themed((t) => ({
+  fill: { flex: 1 },
+  head: { paddingHorizontal: 16 },
+  content: { paddingHorizontal: 16, paddingBottom: 24 },
+  cause: { paddingHorizontal: 14, paddingVertical: 12, marginVertical: 6 },
+  causeText: { color: t.label, fontSize: 15, lineHeight: 20 },
+}));
 
-const SEVERITY_FILTERS: Array<{
-  key: 'all' | TimelineSeverity;
-  label: string;
-}> = [
-  { key: 'all', label: 'All' },
-  { key: 'warn', label: 'Warn' },
-  { key: 'error', label: 'Error' },
-];
+type Filter = 'all' | Exclude<TimelineSeverity, 'info'>;
 
-function severityColor(theme: Theme, severity: TimelineSeverity): string {
+function severityColor(
+  theme: ResolvedTheme,
+  severity: TimelineSeverity,
+): string {
   switch (severity) {
     case 'error':
-      return theme.bad;
+      return theme.badText;
     case 'warn':
-      return theme.warn;
+      return theme.warnDot;
     default:
-      return theme.muted;
+      return theme.neutralDot;
   }
 }
 
-function formatValue(value: unknown): string {
-  if (value === null || value === undefined) {
-    return String(value);
-  }
-  return typeof value === 'object' ? JSON.stringify(value) : String(value);
-}
+const counted = (label: string, count: number): string =>
+  count > 0 ? `${label} · ${count}` : label;
 
-const seconds = (ms: number): string => `${(ms / 1000).toFixed(2)}s`;
-
-/**
- * Correlation banner. The leading badge is a styled view, not an emoji —
- * emoji glyphs are missing on some devices and render as "?".
- */
-function CauseBanner({ summary }: { summary: string }): ReactElement {
-  const { styles } = usePanelStyles();
-  return (
-    <View style={styles.cause}>
-      <View style={styles.causeIcon}>
-        <Text style={styles.causeIconText}>!</Text>
-      </View>
-      <Text style={styles.causeText}>{summary}</Text>
-    </View>
-  );
-}
-
-function TimelineDetail({
-  event,
-  events,
-  onBack,
-}: {
-  event: TimelineEvent;
-  events: readonly TimelineEvent[];
-  onBack: () => void;
-}): ReactElement {
-  const { styles } = usePanelStyles();
-  const correlation = correlateEvents(
-    events,
-    event,
-    DEFAULT_CORRELATION_WINDOW_MS,
-  );
-  const dataEntries = event.data ? Object.entries(event.data) : [];
-
-  return (
-    <View>
-      <TouchableOpacity
-        accessibilityRole="button"
-        onPress={onBack}
-        style={styles.back}
-      >
-        <Text style={styles.backText}>‹ Back to timeline</Text>
-      </TouchableOpacity>
-      <Row label="type" value={event.type} />
-      <Row label="event" value={event.label} />
-      <Row label="at" value={seconds(event.sinceStartMs)} />
-      {event.durationMs !== undefined ? (
-        <Row label="duration" value={`${event.durationMs} ms`} />
-      ) : null}
-      {event.screen ? <Row label="screen" value={event.screen} /> : null}
-      <Row label="severity" value={event.severity} />
-      {dataEntries.map(([key, value]) => (
-        <Row key={key} label={key} value={formatValue(value)} />
-      ))}
-      {correlation?.summary ? (
-        <CauseBanner summary={correlation.summary} />
-      ) : (
-        <Text style={styles.empty}>No correlated causes for this event.</Text>
-      )}
-      <CopyButton
-        label="Copy event"
-        getText={() => JSON.stringify(event, null, 2)}
-      />
-    </View>
-  );
-}
+const plural = (count: number, word: string): string =>
+  `${count} ${word}${count === 1 ? '' : 's'}`;
 
 const TimelineEventRow = memo(function TimelineEventRow({
   event,
@@ -136,55 +61,38 @@ const TimelineEventRow = memo(function TimelineEventRow({
   event: TimelineEvent;
   onSelect: (id: string) => void;
 }): ReactElement {
-  const { styles, theme } = usePanelStyles();
+  const { theme } = useStyles();
   return (
-    <TouchableOpacity
-      accessibilityRole="button"
+    <ListItem
+      title={event.label}
+      meta={eventMeta(event)}
+      dotColor={severityColor(theme, event.severity)}
+      dotTestID={`inspector-event-dot-${event.id}`}
+      trailing={sessionTime(event.sinceStartMs)}
       onPress={() => onSelect(event.id)}
-      style={styles.eventRow}
-    >
-      <View
-        testID={`inspector-event-dot-${event.id}`}
-        style={[
-          styles.dot,
-          { backgroundColor: severityColor(theme, event.severity) },
-        ]}
-      />
-      <Text style={styles.eventTime}>{seconds(event.sinceStartMs)}</Text>
-      <View style={styles.tagChip}>
-        <Text style={styles.tagText}>{TYPE_TAG[event.type]}</Text>
-      </View>
-      <Text style={styles.eventLabel} numberOfLines={1}>
-        {event.label}
-      </Text>
-      {event.durationMs !== undefined ? (
-        <Text style={styles.eventMeta}>{event.durationMs}ms</Text>
-      ) : null}
-    </TouchableOpacity>
+    />
   );
 });
 
-/**
- * Unified timeline: virtualized event list with severity filter, correlation
- * banner and tap-to-detail. Owns its scrolling (list and detail alike).
- */
-function TimelineTabBase({
-  state,
-  search = '',
+function TimelineList({
+  events,
+  search,
+  onSearchChange,
   view,
-  ...selection
+  filter,
+  onFilterChange,
+  onSelect,
 }: {
-  state: InspectorState;
-  search?: string;
+  events: readonly TimelineEvent[];
+  search: string;
+  onSearchChange?: (text: string) => void;
   view?: ReplayView;
-} & SelectionProps): ReactElement {
-  const { styles } = usePanelStyles();
-  const [filter, setFilter] = useState<'all' | TimelineSeverity>('all');
-  const events = state.timeline;
-  const [selectedId, setSelectedId] = useSelection(selection, (id) =>
-    events.some((event) => event.id === id),
-  );
-
+  filter: Filter;
+  onFilterChange: (filter: Filter) => void;
+  onSelect: (id: string) => void;
+}): ReactElement {
+  const { styles } = useStyles();
+  const placeHead = useListHead();
   const query = search.trim().toLowerCase();
   const rows = useMemo(
     () =>
@@ -202,83 +110,131 @@ function TimelineTabBase({
       ? correlateEvents(events, problem, DEFAULT_CORRELATION_WINDOW_MS)
       : null;
   }, [events]);
+  const warnings = events.filter((event) => event.severity === 'warn').length;
+  const errors = events.filter((event) => event.severity === 'error').length;
 
   const list = useScrollToNewest<TimelineEvent>(view, rows[0]?.id);
+
+  const head = placeHead(
+    <View style={styles.head}>
+      <LargeTitle
+        title="Timeline"
+        subtitle={
+          events.length === 0
+            ? undefined
+            : errors > 0
+              ? `${plural(events.length, 'event')} · ${plural(errors, 'error')}`
+              : plural(events.length, 'event')
+        }
+      />
+      {onSearchChange ? (
+        <SearchField
+          testID="inspector-timeline-search"
+          placeholder="Search events…"
+          value={search}
+          onChangeText={onSearchChange}
+        />
+      ) : null}
+      {events.length > 0 ? (
+        <SegmentSwitch<Filter>
+          testID="inspector-timeline-filter"
+          value={filter}
+          onChange={onFilterChange}
+          segments={[
+            { key: 'all', label: 'All' },
+            { key: 'warn', label: counted('Warnings', warnings) },
+            { key: 'error', label: counted('Errors', errors) },
+          ]}
+        />
+      ) : null}
+    </View>,
+  );
+
+  return (
+    <View style={styles.fill}>
+      {head.above}
+      <FlatList
+        ref={list}
+        style={styles.fill}
+        contentContainerStyle={styles.content}
+        data={rows}
+        keyExtractor={(event) => event.id}
+        renderItem={({ item }) => (
+          <TimelineEventRow event={item} onSelect={onSelect} />
+        )}
+        ItemSeparatorComponent={RowSeparator}
+        initialNumToRender={20}
+        windowSize={7}
+        maxToRenderPerBatch={20}
+        keyboardShouldPersistTaps="handled"
+        ListHeaderComponent={
+          <>
+            {head.inside}
+            {correlation?.summary ? (
+              <Card onList style={styles.cause}>
+                <Text style={styles.causeText}>{correlation.summary}</Text>
+              </Card>
+            ) : null}
+          </>
+        }
+        ListEmptyComponent={
+          <EmptyState
+            message={
+              events.length > 0
+                ? 'No events match this filter.'
+                : !view
+                  ? 'No events yet. Track actions / navigation, or trigger a slow render or FPS drop.'
+                  : view.previous && view.total.timeline === 0
+                    ? 'No events in this saved session.'
+                    : 'No events before this moment.'
+            }
+          />
+        }
+      />
+    </View>
+  );
+}
+
+/**
+ * Unified timeline: virtualized event list with severity filter, correlation
+ * banner and tap-to-detail. Owns its scrolling (list and detail alike).
+ */
+function TimelineTabBase({
+  state,
+  search = '',
+  onSearchChange,
+  view,
+  ...selection
+}: {
+  state: InspectorState;
+  search?: string;
+  onSearchChange?: (text: string) => void;
+  view?: ReplayView;
+} & SelectionProps): ReactElement {
+  const [filter, setFilter] = useState<Filter>('all');
+  const events = state.timeline;
+  const [selectedId, setSelectedId] = useSelection(selection, (id) =>
+    events.some((event) => event.id === id),
+  );
 
   const selected = selectedId
     ? events.find((event) => event.id === selectedId)
     : undefined;
-  if (selected) {
-    return (
-      <ScrollView
-        style={[styles.body, styles.bodyFill]}
-        contentContainerStyle={styles.bodyInner}
-      >
-        <TimelineDetail
-          event={selected}
-          events={events}
-          onBack={() => setSelectedId(null)}
-        />
-      </ScrollView>
-    );
-  }
-
-  return (
-    <FlatList
-      ref={list}
-      style={[styles.body, styles.bodyFill]}
-      contentContainerStyle={styles.bodyInner}
-      data={rows}
-      keyExtractor={(event) => event.id}
-      renderItem={({ item }) => (
-        <TimelineEventRow event={item} onSelect={setSelectedId} />
-      )}
-      initialNumToRender={20}
-      windowSize={7}
-      maxToRenderPerBatch={20}
-      keyboardShouldPersistTaps="handled"
-      ListHeaderComponent={
-        events.length === 0 ? undefined : (
-          <>
-            {correlation?.summary ? (
-              <CauseBanner summary={correlation.summary} />
-            ) : null}
-            <View style={styles.filterRow}>
-              {SEVERITY_FILTERS.map((option) => (
-                <TouchableOpacity
-                  key={option.key}
-                  accessibilityRole="button"
-                  onPress={() => setFilter(option.key)}
-                  style={[
-                    styles.chip,
-                    filter === option.key && styles.chipActive,
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.chipText,
-                      filter === option.key && styles.chipTextActive,
-                    ]}
-                  >
-                    {option.label}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-          </>
-        )
-      }
-      ListEmptyComponent={
-        <Text style={styles.empty}>
-          {events.length > 0
-            ? 'No events match this filter.'
-            : !view
-              ? 'No events yet. Track actions / navigation, or trigger a slow render or FPS drop.'
-              : view.previous && view.total.timeline === 0
-                ? 'No events in this saved session.'
-                : 'No events before this moment.'}
-        </Text>
-      }
+  return selected ? (
+    <TimelineEventDetail
+      event={selected}
+      events={events}
+      network={state.network}
+    />
+  ) : (
+    <TimelineList
+      events={events}
+      search={search}
+      onSearchChange={onSearchChange}
+      view={view}
+      filter={filter}
+      onFilterChange={setFilter}
+      onSelect={setSelectedId}
     />
   );
 }

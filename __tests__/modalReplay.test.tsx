@@ -2,11 +2,17 @@ import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import { AccessibilityInfo, Modal, Share, StyleSheet } from 'react-native';
 import { AppInspector } from '../src/core';
 import { InspectorModal } from '../src/ui';
-import { ThemeProvider, darkTheme, lightTheme } from '../src/ui/theme';
+import {
+  ThemeProvider,
+  darkTheme,
+  resolveTheme,
+  lightTheme,
+} from '../src/ui/theme';
 import {
   resetController,
   seedPreviousSession,
 } from './helpers/previousSession';
+import { goBack, openSection, toggleLive } from './helpers/shell';
 
 type EventInput = Parameters<
   ReturnType<typeof AppInspector.getTimeline>['add']
@@ -46,7 +52,7 @@ describe('<InspectorModal /> replay', () => {
   it('pauses from the header into a scrubber and goes live again', () => {
     const t = Date.now();
     addLiveEvents(t);
-    render(<InspectorModal visible />);
+    render(<InspectorModal visible initialTab="timeline" />);
     expect(screen.queryByTestId('inspector-scrubber-track')).toBeNull();
     expect(screen.queryByTestId('inspector-mode-caption')).toBeNull();
     expect(screen.getByText('LateEvent')).toBeTruthy();
@@ -54,7 +60,7 @@ describe('<InspectorModal /> replay', () => {
     press('inspector-pause-toggle');
     expect(screen.getByTestId('inspector-scrubber-track')).toBeTruthy();
     expect(screen.getByText('Paused')).toBeTruthy();
-    expect(screen.getByText('Go live')).toBeTruthy();
+    expect(screen.getByLabelText('Go live')).toBeTruthy();
     expect(readout()).toBe('At pause');
 
     addEvent({ type: 'lifecycle', label: 'AfterPause' });
@@ -73,7 +79,7 @@ describe('<InspectorModal /> replay', () => {
     expect(screen.getByText('LateEvent')).toBeTruthy();
   });
 
-  it('counts only the errors up to the cursor on the Timeline pill', () => {
+  it('counts only the errors up to the cursor on the Timeline row', () => {
     const t = Date.now();
     addEvent({
       type: 'error',
@@ -88,28 +94,28 @@ describe('<InspectorModal /> replay', () => {
       timestamp: t - 1000,
     });
     render(<InspectorModal visible />);
-    expect(screen.getByText('2')).toBeTruthy();
+    expect(screen.getByText('2 errors')).toBeTruthy();
     press('inspector-pause-toggle');
     press('inspector-scrubber-prev');
     press('inspector-scrubber-prev');
-    expect(screen.queryByText('2')).toBeNull();
-    expect(screen.getByText('1')).toBeTruthy();
+    expect(screen.queryByText('2 errors')).toBeNull();
+    expect(screen.getByText('1 error')).toBeTruthy();
   });
 
   it('reaches the same state from Settings', () => {
     addLiveEvents(Date.now());
-    render(<InspectorModal visible />);
-    fireEvent.press(screen.getByText('Settings'));
-    fireEvent.press(screen.getByText('Pause live updates'));
+    render(<InspectorModal visible initialTab="timeline" />);
+    openSection('settings');
+    toggleLive();
     expect(screen.getByTestId('inspector-scrubber-track')).toBeTruthy();
-    expect(screen.getByText('Resume live updates')).toBeTruthy();
-    fireEvent.press(screen.getByText('Resume live updates'));
+    expect(screen.getByTestId('inspector-live-switch').props.value).toBe(false);
+    toggleLive();
     expect(screen.queryByTestId('inspector-scrubber-track')).toBeNull();
   });
 
   it('keeps the cursor when the modal is closed and reopened', () => {
     addLiveEvents(Date.now());
-    const view = render(<InspectorModal visible />);
+    const view = render(<InspectorModal visible initialTab="timeline" />);
     press('inspector-pause-toggle');
     press('inspector-scrubber-prev');
     press('inspector-scrubber-prev');
@@ -118,7 +124,7 @@ describe('<InspectorModal /> replay', () => {
 
     view.rerender(<InspectorModal visible={false} />);
     expect(screen.queryByTestId('inspector-scrubber-track')).toBeNull();
-    view.rerender(<InspectorModal visible />);
+    view.rerender(<InspectorModal visible initialTab="timeline" />);
     expect(screen.getByTestId('inspector-scrubber-track')).toBeTruthy();
     expect(readout()).toBe(before);
     expect(screen.getByText('MidEvent')).toBeTruthy();
@@ -128,16 +134,19 @@ describe('<InspectorModal /> replay', () => {
   it('leaves a detail on system back before closing, never leaving the pause', () => {
     const onClose = jest.fn();
     addLiveEvents(Date.now());
-    render(<InspectorModal visible onClose={onClose} />);
+    render(<InspectorModal visible initialTab="timeline" onClose={onClose} />);
     press('inspector-pause-toggle');
     fireEvent.press(screen.getByText('LateEvent'));
-    expect(screen.getByText(/Back to timeline/)).toBeTruthy();
+    expect(screen.getByLabelText('Back to Timeline')).toBeTruthy();
 
     act(() => screen.UNSAFE_getByType(Modal).props.onRequestClose());
     expect(onClose).not.toHaveBeenCalled();
-    expect(screen.queryByText(/Back to timeline/)).toBeNull();
+    expect(screen.queryByLabelText('Back to Timeline')).toBeNull();
     expect(screen.getByTestId('inspector-scrubber-track')).toBeTruthy();
 
+    // The section, then the overview beneath it.
+    act(() => screen.UNSAFE_getByType(Modal).props.onRequestClose());
+    expect(onClose).not.toHaveBeenCalled();
     act(() => screen.UNSAFE_getByType(Modal).props.onRequestClose());
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('inspector-mode-caption')).toBeTruthy();
@@ -146,9 +155,9 @@ describe('<InspectorModal /> replay', () => {
   it('clears the live session from a pause and resumes', () => {
     const clear = jest.spyOn(AppInspector, 'clear');
     addLiveEvents(Date.now());
-    render(<InspectorModal visible />);
+    render(<InspectorModal visible initialTab="timeline" />);
     press('inspector-pause-toggle');
-    fireEvent.press(screen.getByText('Settings'));
+    openSection('settings');
     fireEvent.press(screen.getByText('Clear session'));
     expect(clear).toHaveBeenCalled();
     expect(screen.queryByTestId('inspector-scrubber-track')).toBeNull();
@@ -162,25 +171,22 @@ describe('<InspectorModal /> replay', () => {
     addLiveEvents(Date.now());
     render(
       <ThemeProvider value={theme}>
-        <InspectorModal visible />
+        <InspectorModal visible initialTab="timeline" />
       </ThemeProvider>,
     );
     press('inspector-pause-toggle');
+    const tokens = resolveTheme(theme);
     const caption = screen.getByTestId('inspector-mode-caption');
-    const [dot, label] = caption.children as unknown as Array<{
-      props: { style: unknown };
-    }>;
-    expect(StyleSheet.flatten(dot?.props.style as object)).toMatchObject({
-      backgroundColor: theme.warn,
+    const toggle = screen.getByTestId('inspector-pause-toggle');
+    const [dot] = toggle.findAll(
+      (node) =>
+        StyleSheet.flatten(node.props.style)?.backgroundColor ===
+        tokens.warnDot,
+    );
+    expect(dot).toBeDefined();
+    expect(StyleSheet.flatten(caption.props.style)).toMatchObject({
+      color: tokens.label,
     });
-    expect(StyleSheet.flatten(label?.props.style as object)).toMatchObject({
-      color: theme.text,
-    });
-    expect(
-      StyleSheet.flatten(
-        screen.getByTestId('inspector-pause-toggle').props.style,
-      ),
-    ).toMatchObject({ backgroundColor: theme.accent });
   });
 
   describe('previous session', () => {
@@ -209,11 +215,11 @@ describe('<InspectorModal /> replay', () => {
     };
 
     const openSettings = (): void => {
-      fireEvent.press(screen.getByText('Settings'));
+      openSection('settings');
     };
 
     it('says so when there is none, and offers nothing to open', () => {
-      render(<InspectorModal visible />);
+      render(<InspectorModal visible initialTab="timeline" />);
       openSettings();
       const row = screen.getByTestId('inspector-previous-session-row');
       expect(row.props.accessibilityState.disabled).toBe(true);
@@ -226,19 +232,19 @@ describe('<InspectorModal /> replay', () => {
     it('reads "None" once the saved session was cleared', async () => {
       await seedPreviousSession(crashed);
       act(() => AppInspector.clear());
-      render(<InspectorModal visible />);
+      render(<InspectorModal visible initialTab="timeline" />);
       openSettings();
       expect(screen.getByText('None')).toBeTruthy();
       expect(screen.queryByTestId('inspector-crash-banner')).toBeNull();
     });
 
-    it('offers a crashed session on the Timeline and opens it at the crash', async () => {
+    it('offers a crashed session on the overview and opens it at the crash', async () => {
       await seedPreviousSession(crashed);
       addEvent({ type: 'lifecycle', label: 'LiveNow' });
       render(<InspectorModal visible initialTab="network" />);
-      // The banner belongs to the Timeline tab.
+      // The banner belongs to the overview.
       expect(screen.queryByTestId('inspector-crash-banner')).toBeNull();
-      fireEvent.press(screen.getByText('Timeline'));
+      goBack();
       const banner = screen.getByTestId('inspector-crash-banner');
       expect(banner.props.accessibilityLabel).toMatch(
         /^Previous session crashed at \d\d:\d\d\. Open it\.$/,
@@ -265,12 +271,14 @@ describe('<InspectorModal /> replay', () => {
       clear.mockRestore();
       expect(screen.getByText('Live session only')).toBeTruthy();
       expect(screen.getByText('Viewing')).toBeTruthy();
-      expect(screen.getByText('Resume live updates')).toBeTruthy();
+      expect(screen.getByTestId('inspector-live-switch').props.value).toBe(
+        false,
+      );
 
       press('inspector-pause-toggle');
       expect(screen.queryByTestId('inspector-scrubber-track')).toBeNull();
       expect(screen.queryByTestId('inspector-mode-caption')).toBeNull();
-      fireEvent.press(screen.getByText('Timeline'));
+      openSection('timeline');
       expect(screen.getByText('LiveNow')).toBeTruthy();
       // Opened once this run: the banner does not come back.
       expect(screen.queryByTestId('inspector-crash-banner')).toBeNull();
@@ -281,7 +289,7 @@ describe('<InspectorModal /> replay', () => {
         startedAt: crashed.startedAt,
         events: crashed.events.slice(0, 1),
       });
-      render(<InspectorModal visible />);
+      render(<InspectorModal visible initialTab="timeline" />);
       expect(screen.queryByTestId('inspector-crash-banner')).toBeNull();
       openSettings();
       expect(screen.getByText(/^Saved · \d\d:\d\d$/)).toBeTruthy();
@@ -292,7 +300,7 @@ describe('<InspectorModal /> replay', () => {
 
     it('opens from Settings while paused, dropping the pause', async () => {
       await seedPreviousSession(crashed);
-      render(<InspectorModal visible />);
+      render(<InspectorModal visible initialTab="timeline" />);
       press('inspector-pause-toggle');
       openSettings();
       fireEvent.press(screen.getByText('Open previous session'));
@@ -308,7 +316,7 @@ describe('<InspectorModal /> replay', () => {
         action: Share.sharedAction,
         activityType: undefined,
       });
-      render(<InspectorModal visible />);
+      render(<InspectorModal visible initialTab="timeline" />);
       openSettings();
       fireEvent.press(screen.getByLabelText('Share inspector session'));
       expect(share.mock.calls[0]?.[0].message).toContain('LiveNow');

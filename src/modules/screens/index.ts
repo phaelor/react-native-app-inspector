@@ -1,3 +1,4 @@
+import { plural } from '../../core/plural';
 import type { ScreenProblem, ScreenProfile } from '../../core/types';
 import { INTERACTION_ERROR_MS, INTERACTION_WARN_MS } from '../interactions';
 
@@ -238,7 +239,7 @@ export class ScreenMonitor {
       problems.push({
         kind: 'fps',
         severity: 'error',
-        label: `${a.frozen} frozen frame(s)`,
+        label: plural(a.frozen, 'frozen frame'),
       });
     }
     if (a.fpsCount > 0 && avgFps < this.o.lowFps) {
@@ -246,14 +247,14 @@ export class ScreenMonitor {
       problems.push({
         kind: 'fps',
         severity: 'error',
-        label: `Low FPS — avg ${avgFps}${a.fpsDrops ? `, ${a.fpsDrops} drop(s)` : ''}`,
+        label: `Low FPS — avg ${avgFps}${a.fpsDrops ? `, ${plural(a.fpsDrops, 'drop')}` : ''}`,
       });
     } else if (a.fpsDrops > 0) {
       score -= 10;
       problems.push({
         kind: 'fps',
         severity: 'warn',
-        label: `${a.fpsDrops} FPS drop(s)`,
+        label: plural(a.fpsDrops, 'FPS drop'),
       });
     }
     if (a.worstRenderMs > this.o.heavyRenderMs) {
@@ -268,7 +269,7 @@ export class ScreenMonitor {
       problems.push({
         kind: 'render',
         severity: 'warn',
-        label: `${a.slowRenders} slow render(s)`,
+        label: plural(a.slowRenders, 'slow render'),
       });
     }
     if (increaseMb !== undefined && increaseMb > this.o.memoryGrowthMb) {
@@ -284,7 +285,7 @@ export class ScreenMonitor {
       problems.push({
         kind: 'network',
         severity: 'warn',
-        label: `${a.netSlow} slow request(s)${a.worstNetUrl ? ` — ${a.worstNetUrl} ${a.worstNetMs}ms` : ''}`,
+        label: `${plural(a.netSlow, 'slow request')}${a.worstNetUrl ? ` — ${a.worstNetUrl} ${a.worstNetMs}ms` : ''}`,
       });
     }
     if (a.worstInteractionMs >= INTERACTION_ERROR_MS) {
@@ -299,7 +300,7 @@ export class ScreenMonitor {
       problems.push({
         kind: 'interaction',
         severity: 'warn',
-        label: `${a.slowInteractions} slow interaction(s)`,
+        label: plural(a.slowInteractions, 'slow interaction'),
       });
     }
 

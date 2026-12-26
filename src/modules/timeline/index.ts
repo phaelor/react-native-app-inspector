@@ -3,6 +3,7 @@ import {
   correlateEvents,
   latestProblem,
 } from '../../core/correlate';
+import { NETWORK_ENTRY_ID_KEY } from '../../core/eventData';
 import type {
   TimelineCorrelation,
   TimelineEvent,
@@ -199,6 +200,7 @@ export class Timeline {
   trackNetwork(
     input: NetworkEventInput,
     operation?: { label: string; failed: boolean },
+    entryId?: string,
   ): TimelineEvent {
     const severity: TimelineSeverity =
       operation?.failed || input.durationMs >= this.options.slowNetworkMs * 3
@@ -211,7 +213,11 @@ export class Timeline {
       label: `${input.method} ${operation ? operation.label : shortUrl(input.url)}`,
       durationMs: Math.round(input.durationMs),
       severity,
-      data: { url: input.url, status: input.status },
+      data: {
+        url: input.url,
+        status: input.status,
+        ...(entryId !== undefined && { [NETWORK_ENTRY_ID_KEY]: entryId }),
+      },
     });
   }
 
@@ -283,6 +289,17 @@ export class Timeline {
       startedAt: this.startedAt,
       events: this.events.map((event) => ({ ...event })),
     };
+  }
+
+  /** Drop events, all or one type's, keeping the session clock running. */
+  removeEvents(type?: TimelineEventType): void {
+    const kept =
+      type === undefined
+        ? []
+        : this.events.filter((event) => event.type !== type);
+    this.events.length = 0;
+    this.events.push(...kept);
+    this.options.onChange([...this.events]);
   }
 
   /** Clear events and restart the session clock (keeps the session id). */

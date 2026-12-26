@@ -8,6 +8,7 @@ import {
   resetController,
   seedPreviousSession,
 } from './helpers/previousSession';
+import { goBack, openSection } from './helpers/shell';
 
 let nextSeq = 1;
 
@@ -62,7 +63,7 @@ describe('Logs tab', () => {
     ).toBeTruthy();
     expect(getByTestId('inspector-logs-list')).toBeTruthy();
     expect(getByTestId('inspector-logs-search').props.placeholder).toBe(
-      'Search logs',
+      'Search logs…',
     );
   });
 
@@ -74,7 +75,7 @@ describe('Logs tab', () => {
 
   it('lists lines newest first with a level label, and counts warn and error on the tab', () => {
     const { getByText, getAllByTestId, getByTestId } = render(
-      <InspectorModal visible />,
+      <InspectorModal visible initialTab="timeline" />,
     );
     push(
       line('log', 'first'),
@@ -82,17 +83,16 @@ describe('Logs tab', () => {
       line('error', 'third'),
       line('debug', 'fourth'),
     );
-    fireEvent.press(getByText('Logs'));
+    openSection('logs');
 
     const rows = getAllByTestId(/^inspector-logs-row-/);
     expect(
       rows.map((row) => within(row).getAllByText(/./)[1]?.props.children),
     ).toEqual(['DEBUG', 'ERROR', 'WARN', 'LOG']);
     expect(within(rows[0]!).getByText('fourth')).toBeTruthy();
-    expect(
-      within(getByText('Logs').parent!.parent!).getByText('2'),
-    ).toBeTruthy();
     expect(getByTestId('inspector-logs-row-log-1')).toBeTruthy();
+    goBack();
+    expect(getByText('2 problems')).toBeTruthy();
   });
 
   it('narrows by level and by search, and says when nothing matches', () => {
@@ -126,13 +126,13 @@ describe('Logs tab', () => {
   it('opens the full line, keeps it while new lines arrive, and goes back', () => {
     const setString = jest.fn();
     AppInspector.configure({ clipboard: { setString } });
-    const { getByText, getByTestId, queryByText } = render(
+    const { getByText, getByTestId, queryByText, getByLabelText } = render(
       <InspectorModal visible initialTab="logs" />,
     );
     push(line('error', 'boom\nsecond line', { screen: 'Checkout' }));
     fireEvent.press(getByTestId('inspector-logs-row-log-1'));
 
-    expect(getByText('‹ Back to logs')).toBeTruthy();
+    expect(getByLabelText('Back to Logs')).toBeTruthy();
     expect(getByText('Checkout')).toBeTruthy();
     expect(getByText('boom\nsecond line')).toBeTruthy();
 
@@ -143,13 +143,13 @@ describe('Logs tab', () => {
     fireEvent.press(getByTestId('inspector-logs-copy'));
     expect(setString).toHaveBeenCalledWith('boom\nsecond line');
 
-    fireEvent.press(getByText('‹ Back to logs'));
+    goBack();
     expect(getByText('arrived later')).toBeTruthy();
   });
 
   it('system back leaves the detail before closing the modal', () => {
     const onClose = jest.fn();
-    const { getByTestId, queryByText, UNSAFE_getByType } = render(
+    const { getByTestId, queryByLabelText, UNSAFE_getByType } = render(
       <InspectorModal visible initialTab="logs" onClose={onClose} />,
     );
     push(line('log', 'one'));
@@ -157,8 +157,11 @@ describe('Logs tab', () => {
 
     act(() => UNSAFE_getByType(Modal).props.onRequestClose());
     expect(onClose).not.toHaveBeenCalled();
-    expect(queryByText('‹ Back to logs')).toBeNull();
+    expect(queryByLabelText('Back to Logs')).toBeNull();
 
+    // The section, then the overview beneath it.
+    act(() => UNSAFE_getByType(Modal).props.onRequestClose());
+    expect(onClose).not.toHaveBeenCalled();
     act(() => UNSAFE_getByType(Modal).props.onRequestClose());
     expect(onClose).toHaveBeenCalledTimes(1);
   });
@@ -173,7 +176,7 @@ describe('Logs tab', () => {
     push(line('log', 'd'), line('log', 'e'));
 
     expect(getByText('Entry rolled out of the buffer.')).toBeTruthy();
-    fireEvent.press(getByText('‹ Back to logs'));
+    goBack();
     expect(getByText('e')).toBeTruthy();
   });
 
@@ -228,16 +231,18 @@ describe('Logs tab', () => {
     expect(queryAllByTestId(/^inspector-logs-row-/)).toHaveLength(1);
   });
 
-  it('follows new lines again after a detail opened from a frozen list', () => {
-    const { getByTestId, getByText, queryByText } = render(
+  it('keeps the held position after a detail opened from a frozen list', () => {
+    const { getByTestId, queryByText } = render(
       <InspectorModal visible initialTab="logs" />,
     );
     push(line('log', 'one'), line('log', 'two'));
     scrollTo(getByTestId, 400);
     fireEvent.press(getByTestId('inspector-logs-row-log-1'));
     push(line('log', 'three'));
-    fireEvent.press(getByText('‹ Back to logs'));
-    expect(queryByText('three')).not.toBeNull();
+    goBack();
+    // The list stayed where it was, so the new line waits behind the pill.
+    expect(queryByText('three')).toBeNull();
+    expect(getByTestId('inspector-logs-new')).toBeTruthy();
   });
 
   it('keeps the exact text of every line out of Copy all when it holds a secret', () => {
@@ -309,7 +314,7 @@ describe('tab search placeholders', () => {
   it.each([
     ['timeline', 'Search events…'],
     ['network', 'Search requests…'],
-    ['logs', 'Search logs'],
+    ['logs', 'Search logs…'],
     ['interactions', 'Search taps…'],
     ['storage', 'Search keys…'],
   ] as const)('%s tab asks for %s', (tab, placeholder) => {
@@ -388,7 +393,7 @@ describe('Logs tab in replay', () => {
     const api = render(<InspectorModal visible initialTab="logs" />);
     fireEvent.press(api.getByTestId('inspector-pause-toggle'));
     fireEvent.press(api.getByTestId('inspector-logs-row-log-2'));
-    expect(api.getByText('‹ Back to logs')).toBeTruthy();
+    expect(api.getByLabelText('Back to Logs')).toBeTruthy();
     fireEvent.press(api.getByTestId('inspector-scrubber-prev'));
     expect(rowIds(api)).toEqual(['first']);
   });
@@ -410,7 +415,7 @@ describe('Logs tab in replay', () => {
     });
     const api = render(<InspectorModal visible initialTab="settings" />);
     fireEvent.press(api.getByTestId('inspector-previous-session-row'));
-    fireEvent.press(api.getByText('Logs'));
+    openSection('logs');
     return api;
   }
 

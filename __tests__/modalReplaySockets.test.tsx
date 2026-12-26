@@ -7,6 +7,7 @@ import {
   resetController,
   seedPreviousSession,
 } from './helpers/previousSession';
+import { openSection } from './helpers/shell';
 
 const now = Date.now();
 
@@ -33,7 +34,7 @@ const press = (testID: string): void => {
   fireEvent.press(screen.getByTestId(testID));
 };
 const openSockets = (): void => {
-  fireEvent.press(screen.getByText('Network'));
+  openSection('network');
   fireEvent.press(screen.getByText(/^Sockets/));
 };
 
@@ -162,7 +163,7 @@ describe('Sockets of a saved session', () => {
       sockets,
     });
     render(<InspectorModal visible />);
-    fireEvent.press(screen.getByText('Settings'));
+    openSection('settings');
     press('inspector-previous-session-row');
     openSockets();
   };

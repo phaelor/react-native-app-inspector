@@ -3,6 +3,7 @@ import { Modal, StyleSheet, View } from 'react-native';
 import { InspectorModal } from '../src/ui';
 import { AppInspector } from '../src/core';
 import type { PushLogEntry } from '../src/core/types';
+import { goBack } from './helpers/shell';
 
 const NOW = Date.UTC(2026, 11, 20, 10, 0, 0);
 let nextSeq = 1;
@@ -49,14 +50,14 @@ describe('Push tab', () => {
     jest.useRealTimers();
   });
 
-  it('sits between Screens and Storage', () => {
+  it('sits under Taps on the overview', () => {
     const { getByTestId } = render(<InspectorModal visible />);
-    const labels = texts(getByTestId('inspector-tabs'));
+    const labels = texts(getByTestId('inspector-hub'));
     const push = labels.indexOf('Push');
     expect(labels.slice(push - 1, push + 2)).toEqual([
-      'Screens',
+      'Taps',
       'Push',
-      'Storage',
+      'Performance',
     ]);
   });
 
@@ -81,12 +82,12 @@ describe('Push tab', () => {
       entry({ timestamp: NOW - 30_000, title: 'Order shipped' }),
     );
     expect(getAllByTestId(/^inspector-push-row-/).map(texts)).toEqual([
-      ['30s ago', 'Order shipped', 'Received', '-'],
-      ['2m ago', '(no title)', 'Opened', 'Quit'],
+      ['Order shipped', 'Received', '-', '30s ago'],
+      ['(no title)', 'Opened', 'Quit', '2m ago'],
     ]);
   });
 
-  it('puts the chips on a wrapping line under the title', () => {
+  it('puts event and app state on a wrapping line under the title', () => {
     const { getByTestId, getByText } = render(
       <InspectorModal visible initialTab="push" />,
     );
@@ -135,7 +136,7 @@ describe('Push tab', () => {
     expect(getByText('Title, body and data: not saved.')).toBeTruthy();
     expect(getByText('orderId, type +1 more')).toBeTruthy();
 
-    fireEvent.press(getByText('‹ Back to notifications'));
+    goBack();
     fireEvent.press(getByTestId('inspector-push-row-push_1'));
     expect(queryByText(/not saved/)).toBeNull();
   });
@@ -162,7 +163,7 @@ describe('Push tab', () => {
     expect(getByText('Order shipped')).toBeTruthy();
     expect(getByText('fcm-1')).toBeTruthy();
     expect(getByText('firebase')).toBeTruthy();
-    expect(getByText('sent')).toBeTruthy();
+    expect(getByText('Sent')).toBeTruthy();
     expect(getByText(/"orderId": "A-17"/)).toBeTruthy();
     expect(queryByText(/hunter2|abcdef0123456789/)).toBeNull();
 
@@ -188,6 +189,9 @@ describe('Push tab', () => {
     expect(onClose).not.toHaveBeenCalled();
     expect(getByText('arrived later')).toBeTruthy();
 
+    // The section, then the overview beneath it.
+    act(() => UNSAFE_getByType(Modal).props.onRequestClose());
+    expect(onClose).not.toHaveBeenCalled();
     act(() => UNSAFE_getByType(Modal).props.onRequestClose());
     expect(onClose).toHaveBeenCalledTimes(1);
   });

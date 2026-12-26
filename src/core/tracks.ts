@@ -1,3 +1,4 @@
+import { NETWORK_ENTRY_ID_KEY } from './eventData';
 import type {
   ConsoleLevel,
   ConsoleLogEntry,
@@ -237,11 +238,16 @@ function sanitizeEvent(raw: unknown): TimelineEvent | null {
 }
 
 function shrinkEvent(event: TimelineEvent): TimelineEvent {
+  // The id is short, and without it a long request loses its link.
+  const entryId = event.data?.[NETWORK_ENTRY_ID_KEY];
   return {
     ...event,
     label: event.label.slice(0, SHRUNK_LABEL),
     screen: event.screen?.slice(0, 128),
-    data: { truncated: true },
+    data: {
+      truncated: true,
+      ...(typeof entryId === 'string' && { [NETWORK_ENTRY_ID_KEY]: entryId }),
+    },
   };
 }
 

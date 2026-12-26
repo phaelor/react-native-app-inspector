@@ -58,7 +58,7 @@ describe('<InspectorModal /> while the cursor moves', () => {
         timestamp: t - 1000,
       });
     });
-    render(<InspectorModal visible />);
+    render(<InspectorModal visible initialTab="timeline" />);
     fireEvent.press(screen.getByTestId('inspector-pause-toggle'));
 
     const track = screen.getByTestId('inspector-scrubber-track');

@@ -63,6 +63,7 @@ import { InteractionTracker } from '../modules/interactions';
 import { uid } from './uid';
 
 export * from './types';
+export { NETWORK_ENTRY_ID_KEY } from './eventData';
 export type { InspectorState } from './store';
 
 /** FPS at/below which a drop is recorded on the timeline. */
@@ -188,7 +189,8 @@ class AppInspectorController {
   private readonly timeline = new Timeline({
     onChange: (events, added) => {
       this.store.setTimeline(events);
-      if (events[events.length - 1]?.severity === 'error') {
+      // `added`, not the last event: a removal can leave an old error last.
+      if (added?.severity === 'error') {
         this.persistence?.noteProblem();
       }
       if (added && this.running) {
@@ -827,6 +829,7 @@ class AppInspectorController {
         label: operationLabel(graphql),
         failed: (graphql.errors ?? 0) > 0,
       },
+      entry.id,
     );
     if (this.config.modules.slowScreens) {
       this.screenMonitor.recordNetwork(url, entry.durationMs ?? 0);
@@ -896,6 +899,25 @@ class AppInspectorController {
   clearSockets(): void {
     this.socketLogger.clear();
     this.store.clearSockets();
+  }
+
+  /**
+   * @internal Empties the timeline; taps are timeline events, so they go too.
+   * The session clock keeps running.
+   */
+  clearTimeline(): void {
+    this.timeline.removeEvents();
+  }
+
+  /** @internal Empties the request list only. */
+  clearNetwork(): void {
+    this.store.clearNetwork();
+  }
+
+  /** @internal Empties the measured taps, on the timeline as well. */
+  clearInteractions(): void {
+    this.interactionTracker.clear();
+    this.timeline.removeEvents('interaction');
   }
 
   /** @internal Whether `WebSocket` capture was wanted and could not be installed. */

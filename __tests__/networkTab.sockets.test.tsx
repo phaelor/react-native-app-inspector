@@ -316,6 +316,9 @@ describe('Network tab sockets', () => {
     back();
     expect(onClose).not.toHaveBeenCalled();
     expect(view.getByTestId('inspector-sockets-list')).toBeTruthy();
+    // The section, then the overview beneath it.
+    back();
+    expect(onClose).not.toHaveBeenCalled();
     back();
     expect(onClose).toHaveBeenCalledTimes(1);
   });

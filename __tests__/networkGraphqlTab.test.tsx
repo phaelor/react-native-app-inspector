@@ -3,6 +3,7 @@ import { InspectorModal } from '../src/ui';
 import { AppInspector } from '../src/core';
 import type { NetworkLogEntry } from '../src/core/types';
 import { isFailedRequest } from '../src/ui/panel/NetworkTab';
+import { goBack, openSection } from './helpers/shell';
 
 function push(over: Partial<NetworkLogEntry> = {}): void {
   act(() => {
@@ -158,9 +159,11 @@ describe('GraphQL in the Network tab', () => {
         ...cart,
         graphql: { type: 'query', name: 'GetCart', count: 1, errors: 3 },
       });
-      // Tab badge: one failed request, however many errors it carries.
-      expect(getByText('1')).toBeTruthy();
-      fireEvent.press(getByText('Failed'));
+      // Hub value: one failed request, however many errors it carries.
+      goBack();
+      expect(getByText('1 failed')).toBeTruthy();
+      openSection('network');
+      fireEvent.press(getByText(/^Failed/));
       expect(queryByText('/orders')).toBeNull();
       expect(getByText('query GetCart')).toBeTruthy();
     });
@@ -173,7 +176,7 @@ describe('GraphQL in the Network tab', () => {
       expect(isFailedRequest({ ...baseEntry, graphql: { count: 1 } })).toBe(
         false,
       );
-      fireEvent.press(getByText('Failed'));
+      fireEvent.press(getByText(/^Failed/));
       expect(queryByText('query GetCart')).toBeNull();
       expect(getByText('No failed requests.')).toBeTruthy();
     });

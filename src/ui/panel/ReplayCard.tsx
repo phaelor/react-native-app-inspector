@@ -29,14 +29,14 @@ import {
 } from '../replay/math';
 import {
   primaryReadout,
+  sampleReadout,
   secondaryReadout,
   spokenReadout,
 } from '../replay/format';
 import type { Replay } from '../replay/useReplay';
 import { announce } from '../announce';
 import { markInspectorUiRender } from '../uiRenderMark';
-import { StatusStrip } from './StatusStrip';
-import { usePanelStyles } from './styles';
+import { themed } from './themed';
 
 /** The modal hears of a moving cursor at most this often. */
 const COMMIT_EVERY_MS = 100;
@@ -46,6 +46,108 @@ const QUIET_MS = 1500;
 const KNOB = 14;
 const KNOB_TOUCHED = 18;
 const KNOB_TOP = 9;
+
+const useStyles = themed((t) => ({
+  replayCard: {
+    borderRadius: 16,
+    marginHorizontal: 16,
+    marginBottom: 10,
+    paddingBottom: 4,
+  },
+  onGrouped: { backgroundColor: t.card },
+  onList: { backgroundColor: t.cardOnList },
+  replayPrimary: {
+    color: t.label,
+    fontSize: 15,
+    fontWeight: '600' as const,
+    fontVariant: ['tabular-nums' as const],
+    paddingHorizontal: 14,
+    paddingTop: 12,
+  },
+  replaySecondary: {
+    color: t.secondary,
+    fontSize: 12,
+    fontWeight: '600' as const,
+    fontVariant: ['tabular-nums' as const],
+    paddingHorizontal: 14,
+    marginTop: 1,
+  },
+  replayRow: {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    height: 44,
+    paddingHorizontal: 4,
+    marginTop: 2,
+    direction: 'ltr' as const,
+  },
+  replayStep: {
+    width: 44,
+    height: 44,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+  },
+  replayStepText: {
+    color: t.link,
+    fontSize: 22,
+    fontWeight: '600' as const,
+  },
+  replayStepTextOff: {
+    color: t.chevron,
+  },
+  replayTrack: {
+    flex: 1,
+    height: 44,
+  },
+  replayRail: {
+    position: 'absolute' as const,
+    top: 27,
+    backgroundColor: t.secondary,
+    borderRadius: 2,
+  },
+  replayStem: {
+    position: 'absolute' as const,
+    top: 9,
+    width: 2,
+    height: 26,
+    backgroundColor: t.primary,
+  },
+  replayKnob: {
+    position: 'absolute' as const,
+    backgroundColor: t.primary,
+  },
+  replayTickProblem: {
+    position: 'absolute' as const,
+    top: 14,
+    width: 2,
+    height: 12,
+    backgroundColor: t.badText,
+  },
+  replayTickCrash: {
+    position: 'absolute' as const,
+    top: 10,
+    width: 4,
+    height: 16,
+    backgroundColor: t.badText,
+  },
+  replayTickScreen: {
+    position: 'absolute' as const,
+    top: 33,
+    width: 2,
+    height: 6,
+    backgroundColor: t.secondary,
+  },
+  replayEmpty: {
+    height: 44,
+    marginTop: 2,
+    paddingHorizontal: 14,
+    justifyContent: 'center' as const,
+  },
+  replayEmptyText: {
+    color: t.secondary,
+    fontSize: 12,
+    fontWeight: '600' as const,
+  },
+}));
 
 const NO_MARKS: Pick<ReplayMarks, 'crashes' | 'problems' | 'screens'> = {
   crashes: [],
@@ -63,7 +165,7 @@ const Ticks = memo(function Ticks({
   width: number;
   range: Range;
 }): ReactElement {
-  const { styles } = usePanelStyles();
+  const { styles } = useStyles();
   const ticks = useMemo(
     () => bucketTicks(width > 0 ? marks : NO_MARKS, width, range),
     [marks, width, range],
@@ -89,19 +191,21 @@ const Ticks = memo(function Ticks({
 });
 
 /**
- * The panel's card while Paused or viewing a previous session: the sample at
- * the cursor, where the cursor is, and the track to move it. The fine cursor
- * lives here and only the readouts, strip and rail follow it; the modal is
- * told about it at most every 100 ms and on release.
+ * The panel's card while Paused or viewing a previous session: where the
+ * cursor is and the track to move it. The fine cursor lives here and only the
+ * readouts and rail follow it; the modal is told about it at most every 100 ms
+ * and on release.
  */
 export function ReplayCard({
   replay,
   onCommit,
+  onList = false,
 }: {
   replay: Replay;
   onCommit: (t: number) => void;
+  onList?: boolean;
 }): ReactElement {
-  const { styles } = usePanelStyles();
+  const { styles } = useStyles();
   // The card re-renders on its own while a finger moves, which the modal's
   // render does not cover.
   markInspectorUiRender();
@@ -177,6 +281,7 @@ export function ReplayCard({
     () => (t === replay.t ? replay.at : stateAt(t, source.data)),
     [t, replay.t, replay.at, source],
   );
+  const sampleText = sampleReadout(at.sample);
   const { descriptor } = source;
   const spokenAt = (value: number, { screen, state }: ReplayState): string => {
     const last = state.timeline[state.timeline.length - 1];
@@ -213,9 +318,10 @@ export function ReplayCard({
   const x = tToX(t, width, range);
 
   return (
-    <View style={[styles.statusCard, styles.replayCard]}>
-      <StatusStrip latest={at.sample ?? undefined} />
-      <View style={styles.replayDivider} />
+    <View
+      testID="inspector-replay-card"
+      style={[styles.replayCard, onList ? styles.onList : styles.onGrouped]}
+    >
       <View
         // The track speaks the position; without one the text is all there is.
         accessibilityElementsHidden={scrubbable}
@@ -238,6 +344,16 @@ export function ReplayCard({
           {secondaryReadout(t, at.screen)}
         </Text>
       </View>
+      {sampleText !== null ? (
+        <Text
+          testID="inspector-scrubber-sample"
+          style={styles.replaySecondary}
+          numberOfLines={1}
+          maxFontSizeMultiplier={1.3}
+        >
+          {sampleText}
+        </Text>
+      ) : null}
       {scrubbable ? (
         <View style={styles.replayRow}>
           <Pressable
